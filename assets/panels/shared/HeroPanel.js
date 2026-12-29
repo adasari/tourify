@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "../../vendor/vue.esm-browser.prod.js";
 import { nextTestimonialIndex, phoneDigits } from "../../shared/shared.js";
-import { setupCarousel } from "../../shared/carousel.js";
+import { DEFAULT_CAROUSEL_INTERVAL_MS, setupCarousel } from "../../shared/carousel.js";
 import { enquiryLinks } from "../../contact/contact.js";
 
 export const HeroPanel = {
@@ -95,33 +95,19 @@ export const HeroPanel = {
 
       if (props.photos.length <= 1 && activeReviews.value.length > 1) {
         const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-        let hovered = false;
-        let focused = false;
         const scheduleReviews = () => {
           clearTimeout(reviewTimer);
-          if (reducedMotion.matches || hovered || focused || document.hidden) return;
+          if (reducedMotion.matches || document.hidden) return;
           reviewTimer = setTimeout(() => {
             advanceReview(true);
             scheduleReviews();
-          }, 5500);
+          }, DEFAULT_CAROUSEL_INTERVAL_MS);
         };
-        const onEnter = () => { hovered = true; scheduleReviews(); };
-        const onLeave = () => { hovered = false; scheduleReviews(); };
-        const onFocusIn = () => { focused = true; scheduleReviews(); };
-        const onFocusOut = e => { if (!viewport.contains(e.relatedTarget)) { focused = false; scheduleReviews(); } };
-        viewport.addEventListener("mouseenter", onEnter);
-        viewport.addEventListener("mouseleave", onLeave);
-        viewport.addEventListener("focusin", onFocusIn);
-        viewport.addEventListener("focusout", onFocusOut);
         document.addEventListener("visibilitychange", scheduleReviews);
         reducedMotion.addEventListener("change", scheduleReviews);
         scheduleReviews();
         cleanupSingleReview = () => {
           clearTimeout(reviewTimer);
-          viewport.removeEventListener("mouseenter", onEnter);
-          viewport.removeEventListener("mouseleave", onLeave);
-          viewport.removeEventListener("focusin", onFocusIn);
-          viewport.removeEventListener("focusout", onFocusOut);
           document.removeEventListener("visibilitychange", scheduleReviews);
           reducedMotion.removeEventListener("change", scheduleReviews);
         };

@@ -38,6 +38,7 @@ import {
   MAX_HIGHLIGHTS
 } from "../assets/shared/shared.js";
 import { PANEL_CATALOG, panelOptionsForType } from "../assets/panels/catalog.js";
+import { DEFAULT_CAROUSEL_INTERVAL_MS, setupCarousel } from "../assets/shared/carousel.js";
 import { buildBookingSummary, bookingWhatsappUrl } from "../assets/booking/booking.js";
 import { enquiryLinks } from "../assets/contact/contact.js";
 
@@ -552,6 +553,111 @@ test("filterPackagesByCategories supports empty (all), single, and multi-categor
   assert.deepEqual(filterPackagesByCategories(entries, []).map(e => e.id), ["p1", "p2", "p3", "p4"]);
   assert.deepEqual(filterPackagesByCategories(entries, ["banquet-hall"]).map(e => e.id), ["p1", "p4"]);
   assert.deepEqual(filterPackagesByCategories(entries, ["event-decor", "conference"]).map(e => e.id), ["p2", "p3"]);
+});
+
+test("setupCarousel uses 3.5s default interval, ignores viewport hover, and resumes cleanly after Play", () => {
+  assert.equal(DEFAULT_CAROUSEL_INTERVAL_MS, 3500);
+
+  const makeEl = () => {
+    const listeners = new Map();
+    return {
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      textContent: "",
+      disabled: false,
+      listeners,
+      setAttribute(k, v) { this.attrs[k] = v; },
+      replaceChildren() {},
+      contains(node) { return node === this; },
+      matches() { return false; },
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      removeEventListener(type) { listeners.delete(type); },
+      trigger(type, event = {}) { listeners.get(type)?.(event); }
+    };
+  };
+
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevDocument = globalThis.document;
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+
+  let scheduledFn = null;
+  let scheduledDelay = null;
+  let modalOpen = false;
+  const docListeners = new Map();
+  const changes = [];
+
+  try {
+    globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    globalThis.document = {
+      hidden: false,
+      createElementNS() { return { setAttribute() {}, append() {}, appendChild() {} }; },
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+      removeEventListener(type) { docListeners.delete(type); }
+    };
+    globalThis.setTimeout = (fn, delay) => {
+      scheduledFn = fn;
+      scheduledDelay = delay;
+      return 1;
+    };
+    globalThis.clearTimeout = () => { scheduledFn = null; };
+
+    const viewport = makeEl();
+    const track = makeEl();
+    track.children = [makeEl(), makeEl(), makeEl()];
+    const previous = makeEl();
+    const next = makeEl();
+    const pause = makeEl();
+    const countLabel = makeEl();
+
+    const ctrl = setupCarousel({
+      track,
+      viewport,
+      pause,
+      previous,
+      next,
+      countLabel,
+      count: 3,
+      label: "photo",
+      shouldPause: () => modalOpen,
+      onChange: (idx, meta) => changes.push({ idx, source: meta.source })
+    });
+
+    // No hover freeze on the full-screen section
+    assert.equal(viewport.listeners.has("mouseenter"), false);
+    assert.equal(viewport.listeners.has("mouseleave"), false);
+    assert.equal(scheduledDelay, 3500);
+    assert.equal(typeof scheduledFn, "function");
+
+    // Auto-advance moves 0 -> 1
+    scheduledFn();
+    assert.equal(countLabel.textContent, "02 / 03");
+    assert.equal(changes.at(-1).source, "auto");
+
+    // Pointer focus on pause/play button must NOT block Play from resuming
+    viewport.trigger("focusin", { target: pause });
+    pause.trigger("click"); // pause
+    assert.equal(scheduledFn, null);
+    pause.trigger("click"); // resume
+    assert.equal(typeof scheduledFn, "function");
+
+    // shouldPause (e.g. open dialog or filter popover) pauses until closed
+    modalOpen = true;
+    ctrl.refresh();
+    assert.equal(scheduledFn, null);
+    modalOpen = false;
+    ctrl.refresh();
+    assert.equal(typeof scheduledFn, "function");
+
+    ctrl.destroy();
+  } finally {
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.document = prevDocument;
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+  }
 });
 
 

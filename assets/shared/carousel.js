@@ -1,13 +1,36 @@
 import { nextSlide, icon } from "./shared.js";
 
-export function setupCarousel({ track, viewport, pause, previous, next, countLabel, count, label, onChange, shouldPause }) {
+export const DEFAULT_CAROUSEL_INTERVAL_MS = 3500;
+
+export function setupCarousel({
+  track,
+  viewport,
+  pause,
+  previous,
+  next,
+  countLabel,
+  count,
+  label,
+  onChange,
+  shouldPause,
+  intervalMs = DEFAULT_CAROUSEL_INTERVAL_MS
+}) {
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const stepDelay = Number.isFinite(intervalMs) && intervalMs >= 500 ? intervalMs : DEFAULT_CAROUSEL_INTERVAL_MS;
   let index = 0;
   let direction = 1;
   let paused = reducedMotion.matches;
-  let hovered = false;
   let focused = false;
   let timer;
+  const controlButtons = new Set([previous, next, pause]);
+  function isKeyboardFocusOnContent(target) {
+    if (!target || controlButtons.has(target)) return false;
+    try {
+      return Boolean(target.matches?.(":focus-visible"));
+    } catch {
+      return false;
+    }
+  }
   function paint(source = "update") {
     track.style.transform = `translateX(-${index * 100}%)`;
     [...track.children].forEach((slide, i) => {
@@ -29,12 +52,12 @@ export function setupCarousel({ track, viewport, pause, previous, next, countLab
   }
   function schedule() {
     clearTimeout(timer);
-    if (paused || hovered || focused || document.hidden || count < 2 || shouldPause?.()) return;
+    if (paused || focused || document.hidden || count < 2 || shouldPause?.()) return;
     timer = setTimeout(() => {
       ({ index, direction } = nextSlide(index, direction, count));
       paint("auto");
       schedule();
-    }, 5500);
+    }, stepDelay);
   }
   function goTo(target) {
     const nextIndex = Math.max(0, Math.min(count - 1, target));
@@ -53,11 +76,25 @@ export function setupCarousel({ track, viewport, pause, previous, next, countLab
   }
   const onPrev = () => move(-1);
   const onNext = () => move(1);
-  const onPause = () => { paused = !paused; paint("pause"); schedule(); };
-  const onMouseEnter = () => { hovered = true; schedule(); };
-  const onMouseLeave = () => { hovered = false; schedule(); };
-  const onFocusIn = () => { focused = true; schedule(); };
-  const onFocusOut = event => { if (!viewport.contains(event.relatedTarget)) { focused = false; schedule(); } };
+  const onPause = () => {
+    paused = !paused;
+    if (!paused) focused = false;
+    paint("pause");
+    schedule();
+  };
+  const onFocusIn = event => {
+    focused = isKeyboardFocusOnContent(event.target);
+    schedule();
+  };
+  const onFocusOut = event => {
+    if (!viewport.contains(event.relatedTarget)) {
+      focused = false;
+      schedule();
+    } else {
+      focused = isKeyboardFocusOnContent(event.relatedTarget);
+      schedule();
+    }
+  };
   const onKeyDown = event => {
     if (shouldPause?.()) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -80,8 +117,6 @@ export function setupCarousel({ track, viewport, pause, previous, next, countLab
   previous.addEventListener("click", onPrev);
   next.addEventListener("click", onNext);
   pause.addEventListener("click", onPause);
-  viewport.addEventListener("mouseenter", onMouseEnter);
-  viewport.addEventListener("mouseleave", onMouseLeave);
   viewport.addEventListener("focusin", onFocusIn);
   viewport.addEventListener("focusout", onFocusOut);
   viewport.addEventListener("keydown", onKeyDown);
@@ -99,8 +134,6 @@ export function setupCarousel({ track, viewport, pause, previous, next, countLab
       previous.removeEventListener("click", onPrev);
       next.removeEventListener("click", onNext);
       pause.removeEventListener("click", onPause);
-      viewport.removeEventListener("mouseenter", onMouseEnter);
-      viewport.removeEventListener("mouseleave", onMouseLeave);
       viewport.removeEventListener("focusin", onFocusIn);
       viewport.removeEventListener("focusout", onFocusOut);
       viewport.removeEventListener("keydown", onKeyDown);

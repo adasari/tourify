@@ -1,5 +1,5 @@
 .hero { --hero-gap: clamp(16px, 2.8svh, 28px); isolation: isolate; position: relative; height: calc(var(--screen-height) - var(--hero-gap) * 2); margin-block: var(--hero-gap); display: flex; align-items: center; overflow: hidden; border-radius: 16px; background: var(--brand-primary); color: #ffffff; }
-.hero-track { position: absolute; inset: 0; z-index: -3; display: flex; transition: transform 1.35s cubic-bezier(.45, 0, .2, 1); }
+.hero-track { position: absolute; inset: 0; z-index: -3; display: flex; transition: transform .75s cubic-bezier(.4, 0, .2, 1); }
 .hero-slide { flex: 0 0 100%; height: 100%; }
 .hero-slide img { height: 100%; object-position: center 55%; }
 .hero-shade { position: absolute; inset: 0; z-index: -2; background: linear-gradient(90deg, var(--hero-scrim-strong) 0%, var(--hero-scrim-mid) 52%, var(--hero-scrim-soft) 100%), linear-gradient(0deg, var(--hero-glass) 0%, transparent 42%); }
