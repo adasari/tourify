@@ -1,0 +1,51 @@
+services:
+  - type: web
+    name: tourify
+    runtime: go
+    plan: free
+    autoDeploy: true
+    buildCommand: GOTOOLCHAIN=auto go build -trimpath -o bin/server ./cmd/server
+    startCommand: ./bin/server
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: GOTOOLCHAIN
+        value: auto
+      - key: DATA_DIR
+        value: ./data
+      - key: CACHE_ENABLED
+        value: "true"
+      - key: CACHE_TTL
+        value: 10m
+      - key: FALLBACK_ENABLED
+        value: "true"
+      - key: FALLBACK_FILE
+        value: site-config.json
+      - key: EMAIL_ENABLED
+        value: "false"
+      - key: EMAIL_PROVIDER
+        value: brevo
+      - key: EMAIL_NOTIFY_CUSTOMER
+        value: "true"
+      - key: WHATSAPP_ENABLED
+        value: "false"
+      - key: WHATSAPP_PROVIDER
+        value: meta
+      - key: WHATSAPP_NOTIFY_CUSTOMER
+        value: "true"
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
+
+# Optional:
+# - To enable email/WhatsApp alerts later, set EMAIL_ENABLED=true / WHATSAPP_ENABLED=true
+#   and add provider secrets (EMAIL_API_KEY, EMAIL_FROM, EMAIL_TO, WHATSAPP_TO, etc.)
+#   in Render Dashboard -> Environment.
+# - Render's free plan uses ephemeral storage. To persist SQLite and uploaded photos across
+#   redeploys, upgrade to plan: starter, change DATA_DIR to /var/data, and add:
+#     disk:
+#       name: tourify-data
+#       mountPath: /var/data
+#       sizeGB: 1

@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "demo": true,
+  "business": {
+    "name": "River & Reed",
+    "village": "Willowbank Village",
+    "region": "A little closer to nature",
+    "tagline": "Slow down.\nFloat a little.",
+    "description": "Leave the busy behind. Discover quiet waters, little village moments, and a different kind of day out.",
+    "phone": "",
+    "secondaryPhone": "",
+    "email": "",
+    "address": "The village jetty, Willowbank Village",
+    "hours": "Every day, 6:00 AM - 6:30 PM",
+    "mapUrl": ""
+  },
+  "photos": [
+    {
+      "id": "lake",
+      "src": "assets/home/images/lake.jpg",
+      "alt": "A wooden boat beside a peaceful lake surrounded by green mountains",
+      "enabled": true,
+      "folder": "home",
+      "category": "Boats & River"
+    },
+    {
+      "id": "village",
+      "src": "assets/packages/images/village.jpg",
+      "alt": "A wooden rowboat on a mountain lake with forested shores",
+      "enabled": true,
+      "folder": "packages",
+      "category": "Village & Hills"
+    },
+    {
+      "id": "sunset",
+      "src": "assets/gallery/images/sunset.jpg",
+      "alt": "A wooden jetty extending into a quiet tree-lined lake",
+      "enabled": true,
+      "folder": "gallery",
+      "category": ""
+    }
+  ],
+  "testimonials": [
+    {
+      "id": "ananya-sunrise",
+      "quote": "The sunrise cruise through the hills was magical — calm water, warm homestyle lunch, and the kindest local crew.",
+      "author": "Ananya R.",
+      "meta": "Hyderabad · Family trip",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "karthik-overnight",
+      "quote": "Our kids loved the riverside village walk and campfire. Easily the most peaceful weekend we have had all year.",
+      "author": "Karthik & Meera",
+      "meta": "Vijayawada · Overnight stay",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "suresh-group",
+      "quote": "Simple booking, punctual boat departure, and river views you simply cannot get from the road. Already planning a return.",
+      "author": "Suresh V.",
+      "meta": "Visakhapatnam · Group outing",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "priya-mist",
+      "quote": "Waking up to misty wooded hills from the riverside camp felt worlds away from city traffic. Unforgettable hospitality.",
+      "author": "Priya N.",
+      "meta": "Bengaluru · Weekend getaway",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "ramesh-elders",
+      "quote": "Clean boat, patient crew, and very comfortable for my parents too. The afternoon tea on the quiet backwaters stole the show.",
+      "author": "Ramesh K.",
+      "meta": "Rajahmundry · Day cruise",
+      "rating": 5,
+      "active": true
+    }
+  ],
+  "packages": [
+    {
+      "id": "papikondalu-day",
+      "name": "Papikondalu day trip",
+      "packageType": "sightseeing",
+      "persons": 1,
+      "duration": "1 day",
+      "timing": "7:30 AM – 6:30 PM",
+      "summary": "A relaxed full-day river cruise through quiet hills, scenic bends, and a peaceful riverside village stop.",
+      "pricing": [
+        { "label": "Adult", "price": "₹1,500" },
+        { "label": "Child", "price": "₹1,200" }
+      ],
+      "highlights": [
+        "Scenic boat cruise along calm wooded river gorges",
+        "Riverside village walk and scenic valley lookout points",
+        "Homestyle lunch and evening tea served on board",
+        "Life jackets and experienced local boat crew",
+        "Relaxed return to the village jetty by sunset"
+      ],
+      "imageId": "lake"
+    },
+    {
+      "id": "papikondalu-overnight",
+      "name": "Papikondalu overnight",
+      "packageType": "accommodation",
+      "persons": 2,
+      "duration": "2 days",
+      "timing": "7:30 AM – 6:30 PM Next Day",
+      "summary": "Stay overnight in quiet riverside camps or cottages and wake up to misty hill views on the water.",
+      "pricing": [
+        { "label": "Adult", "price": "₹4,500" },
+        { "label": "Child", "price": "₹3,800" },
+        { "label": "Couple", "price": "₹9,200" }
+      ],
+      "highlights": [
+        "Two-day boat cruise with riverside overnight stay",
+        "Choice of camping tents or rustic wooden cottages",
+        "Breakfast, lunch, dinner, and evening tea included",
+        "Guided village walk and evening riverside campfire",
+        "Quiet morning water views before the return cruise",
+        "Life jackets and dedicated local crew throughout"
+      ],
+      "imageId": "village"
+    },
+    {
+      "id": "bhadrachalam-day",
+      "name": "Bhadrachalam river journey",
+      "packageType": "sightseeing",
+      "persons": 1,
+      "duration": "1 day",
+      "timing": "7:00 AM – 6:30 PM",
+      "summary": "Combine a morning road transfer to the boat jetty with a scenic river cruise and village stopover.",
+      "pricing": [
+        { "label": "Adult", "price": "₹1,400" },
+        { "label": "Child", "price": "₹1,100" }
+      ],
+      "highlights": [
+        "Coordinated morning transfer from town to the boat jetty",
+        "Calm river cruise through wooded hill stretches",
+        "Riverside stopover for local sights and photos",
+        "Simple homestyle lunch and refreshments included",
+        "Smooth return transfer back by early evening"
+      ],
+      "imageId": "sunset"
+    }
+  ]
+}

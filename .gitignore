@@ -1,0 +1,9 @@
+data/
+data-*/
+bin/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+.DS_Store

@@ -1,0 +1,38 @@
+{
+  "server": {
+    "host": "",
+    "port": "4173"
+  },
+  "storage": {
+    "dataDir": "data"
+  },
+  "cache": {
+    "enabled": true,
+    "ttl": "10m",
+    "maxEntries": 512
+  },
+  "fallback": {
+    "enabled": true,
+    "file": "site-config.json"
+  },
+  "notifications": {
+    "email": {
+      "enabled": false,
+      "provider": "brevo",
+      "from": "",
+      "to": "",
+      "notifyCustomer": true,
+      "timeout": "15s"
+    },
+    "whatsapp": {
+      "enabled": false,
+      "provider": "meta",
+      "to": "",
+      "notifyCustomer": true,
+      "timeout": "15s",
+      "metaApiVersion": "v21.0",
+      "templateLanguage": "en",
+      "customerTemplate": ""
+    }
+  }
+}

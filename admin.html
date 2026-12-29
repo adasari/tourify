@@ -1,0 +1,1175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#173f35">
+  <title>Admin Dashboard | River &amp; Reed</title>
+  <link rel="icon" href="/assets/shared/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/assets/shared/base.css">
+  <link rel="stylesheet" href="/assets/admin/admin.css">
+  <script type="module" src="/assets/admin/admin.js"></script>
+</head>
+<body class="admin-body">
+  <div id="admin-app" v-cloak>
+    <div id="admin-toast" class="admin-toast" :class="{ 'is-error': toast.isError }" role="status" aria-live="polite" v-show="toast.visible">
+      {{ toast.message }}
+    </div>
+
+    <!-- Login Screen -->
+    <main id="login-view" class="login-view" v-if="!user">
+      <section class="login-card" aria-labelledby="login-title">
+        <div class="login-brand">
+          <span class="login-mark">
+            <img v-if="brandLogoUrl" :src="assetUrl(brandLogoUrl)" alt="">
+            <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + brandLogoIcon"></use></svg>
+          </span>
+          <div>
+            <p class="eyebrow">ADMINISTRATION</p>
+            <h1 id="login-title">Admin Sign In</h1>
+          </div>
+        </div>
+        <p class="login-subtitle">Sign in to view customer bookings, manage packages and photos, and update contact details.</p>
+        <form id="login-form" @submit.prevent="login" novalidate>
+          <label>Username
+            <input name="username" v-model="loginForm.username" autocomplete="username" placeholder="admin" required autofocus>
+          </label>
+          <label>Password
+            <input name="password" type="password" v-model="loginForm.password" autocomplete="current-password" placeholder="Enter your password" required>
+          </label>
+          <div id="login-error" class="admin-alert is-error" role="alert" v-if="loginError">{{ loginError }}</div>
+          <button class="button login-submit" type="submit" id="login-submit" :disabled="loginBusy">
+            <svg aria-hidden="true"><use href="/assets/shared/icons.svg#lock"></use></svg>
+            <span>{{ loginBusy ? 'Signing in…' : 'Sign in' }}</span>
+          </button>
+        </form>
+        <div class="login-footer">
+          <a href="/">← Back to public website</a>
+        </div>
+      </section>
+    </main>
+
+    <!-- Authenticated Dashboard -->
+    <div id="app-view" class="app-view" v-else>
+      <header class="site-header-shell admin-header-shell">
+        <div class="site-header wrap admin-header">
+          <a class="brand" href="/admin" aria-label="Admin dashboard home">
+            <span class="brand-mark">
+              <img v-if="brandLogoUrl" :src="assetUrl(brandLogoUrl)" alt="">
+              <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + brandLogoIcon"></use></svg>
+            </span>
+            <span>
+              <span class="brand-name" id="admin-brand-name">{{ brandName }}</span>
+              <small>ADMIN PORTAL</small>
+            </span>
+          </a>
+          <div class="admin-header-actions">
+            <span class="admin-user-pill" id="admin-user-pill">{{ user.username }}</span>
+            <a class="button button-cream button-small" href="/" target="_blank" rel="noopener noreferrer">
+              <span>View site</span>
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#arrow-up"></use></svg>
+            </a>
+            <button class="button button-small admin-logout-btn" id="logout-btn" type="button" @click="logout">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#logout"></use></svg>
+              <span>Sign out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="admin-main wrap">
+        <!-- KPI Summary Cards -->
+        <section class="kpi-grid" aria-label="Dashboard overview">
+          <article class="kpi-card">
+            <div>
+              <p class="eyebrow">LAST 30 DAYS</p>
+              <strong class="kpi-value" id="stat-last30">{{ stats.last30DaysBookings ?? 0 }}</strong>
+              <span class="kpi-hint">Recent booking requests</span>
+            </div>
+            <span class="kpi-icon"><svg aria-hidden="true"><use href="/assets/shared/icons.svg#calendar"></use></svg></span>
+          </article>
+          <article class="kpi-card">
+            <div>
+              <p class="eyebrow">TOTAL BOOKINGS</p>
+              <strong class="kpi-value" id="stat-total">{{ stats.totalBookings ?? 0 }}</strong>
+              <span class="kpi-hint">All-time recorded requests</span>
+            </div>
+            <span class="kpi-icon"><svg aria-hidden="true"><use href="/assets/shared/icons.svg#check"></use></svg></span>
+          </article>
+          <article class="kpi-card">
+            <div>
+              <p class="eyebrow">ACTIVE PACKAGES</p>
+              <strong class="kpi-value" id="stat-packages">{{ stats.activePackages ?? 0 }}</strong>
+              <span class="kpi-hint">Live on public website</span>
+            </div>
+            <span class="kpi-icon"><svg aria-hidden="true"><use href="/assets/shared/icons.svg#box"></use></svg></span>
+          </article>
+          <article class="kpi-card">
+            <div>
+              <p class="eyebrow">TOTAL CUSTOMERS</p>
+              <strong class="kpi-value" id="stat-customers">{{ stats.totalCustomers ?? 0 }}</strong>
+              <span class="kpi-hint">Unique guests who booked</span>
+            </div>
+            <span class="kpi-icon"><svg aria-hidden="true"><use href="/assets/shared/icons.svg#people"></use></svg></span>
+          </article>
+        </section>
+
+        <!-- Tab Bar -->
+        <nav class="admin-tabs" role="tablist" aria-label="Admin sections">
+          <button
+            v-for="t in tabs"
+            :key="t.id"
+            class="admin-tab"
+            :class="{ 'is-active': tab === t.id }"
+            type="button"
+            role="tab"
+            :id="'tab-' + t.id"
+            :aria-selected="String(tab === t.id)"
+            :aria-controls="'panel-' + t.id"
+            @click="switchTab(t.id)"
+          >
+            <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + t.icon"></use></svg>
+            <span>{{ t.label }}</span>
+          </button>
+        </nav>
+
+        <!-- Panel 1: Bookings -->
+        <section class="admin-panel" id="panel-bookings" role="tabpanel" aria-labelledby="tab-bookings" v-show="tab === 'bookings'">
+          <div class="panel-toolbar">
+            <div class="toolbar-group">
+              <div class="segmented" role="group" aria-label="Booking date range">
+                <button class="seg-btn" :class="{ 'is-active': bookingRange === '30d' }" type="button" :aria-pressed="String(bookingRange === '30d')" @click="setBookingRange('30d')">Last 30 Days</button>
+                <button class="seg-btn" :class="{ 'is-active': bookingRange === 'all' }" type="button" :aria-pressed="String(bookingRange === 'all')" @click="setBookingRange('all')">All Bookings</button>
+              </div>
+              <label class="inline-select">
+                <span class="sr-only">Filter by status</span>
+                <select id="booking-status-filter" v-model="bookingStatus" @change="loadBookings" aria-label="Filter by booking status">
+                  <option value="all">All statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="confirmed">Confirmed</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </label>
+            </div>
+            <div class="toolbar-group toolbar-right">
+              <div class="search-field">
+                <svg aria-hidden="true"><use href="/assets/shared/icons.svg#search"></use></svg>
+                <input id="booking-search" type="search" v-model="bookingSearch" placeholder="Search reference, package, date…" aria-label="Search bookings">
+              </div>
+              <button class="button button-outline button-small" id="toggle-reveal-all" type="button" :aria-pressed="String(revealAll)" @click="toggleRevealAll">
+                <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (revealAll ? 'eye-off' : 'eye')"></use></svg>
+                <span>{{ revealAll ? 'Mask customer details' : 'Reveal all details' }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="privacy-bar" :class="{ 'is-revealed': revealAll }" id="privacy-bar">
+            <svg aria-hidden="true"><use href="/assets/shared/icons.svg#lock"></use></svg>
+            <span id="privacy-bar-text">{{ revealAll
+              ? 'Customer details are currently visible in the table. Click “Mask customer details” when finished.'
+              : 'Customer names, phone numbers, and emails are masked by default for privacy. Open a booking or click “Reveal all details” to inspect unmasked details.'
+            }}</span>
+          </div>
+
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="bookings-table">
+                <thead>
+                  <tr>
+                    <th>Reference</th>
+                    <th>Customer</th>
+                    <th>Package</th>
+                    <th>{{ settings.features.bookingDateLabel || 'Date' }}</th>
+                    <th>{{ settings.features.bookingGuestsLabel || 'Guests' }}</th>
+                    <th>Status</th>
+                    <th class="col-actions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="bookings-tbody">
+                  <tr v-for="b in filteredBookings" :key="b.id">
+                    <td><span class="ref-code">{{ b.reference }}</span></td>
+                    <td class="customer-cell">
+                      <strong>{{ b.customerName }}</strong>
+                      <span>{{ b.customerPhone }}</span>
+                      <span v-if="b.customerEmail">{{ b.customerEmail }}</span>
+                    </td>
+                    <td>{{ b.packageName }}</td>
+                    <td>{{ b.travelDate }}</td>
+                    <td>{{ b.guests }}</td>
+                    <td><span :class="['status-pill', 'status-' + b.status]">{{ b.status }}</span></td>
+                    <td class="col-actions">
+                      <div class="row-actions">
+                        <button class="button button-outline btn-xs" type="button" @click="openBooking(b.id)">
+                          <svg aria-hidden="true"><use href="/assets/shared/icons.svg#eye"></use></svg>
+                          <span>View Details</span>
+                        </button>
+                        <button class="button btn-xs btn-danger" type="button" :aria-label="'Delete booking ' + b.reference" @click="deleteBooking(b)">
+                          <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="empty-state" id="bookings-empty" v-if="filteredBookings.length === 0">
+              <p>No bookings match this view yet.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Panel 2: Packages -->
+        <section class="admin-panel" id="panel-packages" role="tabpanel" aria-labelledby="tab-packages" v-show="tab === 'packages'">
+          <div class="panel-toolbar">
+            <div>
+              <h2>Manage Packages</h2>
+              <p class="panel-subtitle">Add, edit, reorder, or pause packages shown on the public website.</p>
+            </div>
+            <button class="button button-small" id="add-package-btn" type="button" @click="openPackageModal(null)">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#plus"></use></svg>
+              <span>Add package</span>
+            </button>
+          </div>
+          <div class="packages-admin-grid" id="packages-admin-grid">
+            <article v-for="(pkg, idx) in packages" :key="pkg.id" :class="['pkg-admin-card', { 'is-inactive': pkg.active === false }]">
+              <div class="pkg-admin-media">
+                <img v-if="coverSrc(pkg)" :src="coverSrc(pkg)" :alt="coverAlt(pkg)" loading="lazy">
+                <div class="pkg-badges">
+                  <span class="pkg-badge">{{ pkg.duration }}</span>
+                  <span :class="['pkg-badge', { 'is-paused': pkg.active === false }]">{{ pkg.active === false ? 'Hidden' : 'Active' }}</span>
+                </div>
+              </div>
+              <div class="pkg-admin-body">
+                <h3>{{ pkg.name }}</h3>
+                <div class="pkg-admin-meta">
+                  <span class="pkg-meta-pill">{{ formatPackageCategory(pkg.packageType) }}</span>
+                  <span class="pkg-meta-pill">{{ formatPersonsLabel(pkg.persons) }}</span>
+                  <span class="pkg-meta-pill" v-if="pkg.imageUrl">External URL</span>
+                </div>
+                <p class="pkg-admin-timing" v-if="pkg.timing">{{ pkg.timing }}</p>
+                <p class="pkg-admin-summary" v-if="pkg.summary">{{ pkg.summary }}</p>
+                <div class="pkg-admin-prices" v-if="pkg.pricing && pkg.pricing.length">
+                  <span class="price-chip" v-for="(tier, ti) in pkg.pricing" :key="ti">
+                    <span>{{ tier.label }}</span>
+                    <strong>{{ tier.price }}</strong>
+                  </span>
+                </div>
+                <div class="pkg-admin-actions">
+                  <button class="button button-outline btn-xs" type="button" @click="openPackageModal(pkg)">
+                    <svg aria-hidden="true"><use href="/assets/shared/icons.svg#edit"></use></svg>
+                    <span>Edit</span>
+                  </button>
+                  <button class="button button-outline btn-xs" type="button" @click="togglePackageActive(pkg)">
+                    {{ pkg.active === false ? 'Show' : 'Hide' }}
+                  </button>
+                  <button class="button button-outline btn-xs" type="button" :disabled="idx === 0" :aria-label="'Move ' + pkg.name + ' up'" @click="movePackage(idx, -1)">↑</button>
+                  <button class="button button-outline btn-xs" type="button" :disabled="idx === packages.length - 1" :aria-label="'Move ' + pkg.name + ' down'" @click="movePackage(idx, 1)">↓</button>
+                  <span class="spacer"></span>
+                  <button class="button btn-xs btn-danger" type="button" :disabled="packages.length <= 1" :aria-label="'Delete ' + pkg.name" @click="deletePackage(pkg)">
+                    <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Panel 3: Photos & Gallery -->
+        <section class="admin-panel" id="panel-photos" role="tabpanel" aria-labelledby="tab-photos" v-show="tab === 'photos'">
+          <div class="panel-toolbar">
+            <div>
+              <h2>Photos &amp; Gallery</h2>
+              <p class="panel-subtitle">Upload JPG, PNG, or WebP photos (up to 12 MB each). Attach an optional gallery label to let visitors filter photo ribbons, or leave blank for No label.</p>
+            </div>
+            <div class="photo-upload-controls">
+              <label class="upload-category-field">
+                <span>Label for upload</span>
+                <input
+                  id="photo-upload-category"
+                  type="text"
+                  maxlength="40"
+                  list="photo-category-suggestions"
+                  v-model="uploadPhotoCategory"
+                  placeholder="None (no label)"
+                >
+              </label>
+              <label class="button button-small upload-label">
+                <svg aria-hidden="true"><use href="/assets/shared/icons.svg#upload"></use></svg>
+                <span>Upload photos</span>
+                <input id="photo-upload-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden @change="uploadPhotos">
+              </label>
+            </div>
+          </div>
+          <datalist id="photo-category-suggestions">
+            <option v-for="label in photoCategorySuggestions" :key="label" :value="label"></option>
+          </datalist>
+          <div class="photos-admin-grid" id="photos-admin-grid">
+            <article v-for="(photo, idx) in photos" :key="photo.id" class="photo-admin-card">
+              <div class="photo-admin-thumb">
+                <img :src="assetUrl(photo.src)" :alt="photo.alt" loading="lazy">
+                <span :class="['photo-label-chip', { 'is-unlabeled': !photo.category }]">{{ photo.category || 'No label' }}</span>
+              </div>
+              <div class="photo-admin-body">
+                <label class="checkbox-row">
+                  <input type="checkbox" :checked="Boolean(photo.enabled)" @change="togglePhotoEnabled(photo, $event)">
+                  <span>Show on Home &amp; Gallery</span>
+                </label>
+                <label>Caption / Alt text
+                  <input type="text" maxlength="140" :value="photo.alt" @change="updatePhotoAlt(photo, $event)">
+                </label>
+                <label>Gallery label <span class="label-optional">(blank = No label)</span>
+                  <div class="photo-category-input-row">
+                    <input
+                      type="text"
+                      maxlength="40"
+                      list="photo-category-suggestions"
+                      placeholder="None (no label)"
+                      :value="photo.category || ''"
+                      @change="updatePhotoCategory(photo, $event)"
+                    >
+                    <button
+                      v-if="photo.category"
+                      type="button"
+                      class="button button-outline btn-xs"
+                      title="Clear label (set to No label)"
+                      aria-label="Clear photo label"
+                      @click="clearPhotoCategory(photo)"
+                    >×</button>
+                  </div>
+                </label>
+                <label>Placement
+                  <select :value="photo.folder" @change="updatePhotoFolder(photo, $event)">
+                    <option value="home">Home hero</option>
+                    <option value="packages">Packages</option>
+                    <option value="gallery">Gallery</option>
+                  </select>
+                </label>
+                <div class="photo-admin-actions">
+                  <button class="button button-outline btn-xs" type="button" :disabled="idx === 0" aria-label="Move photo earlier" @click="movePhoto(idx, -1)">↑</button>
+                  <button class="button button-outline btn-xs" type="button" :disabled="idx === photos.length - 1" aria-label="Move photo later" @click="movePhoto(idx, 1)">↓</button>
+                  <span class="spacer"></span>
+                  <button class="button btn-xs btn-danger" type="button" :aria-label="'Delete photo ' + photo.alt" @click="deletePhoto(photo)">
+                    <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- Panel 4: Testimonials -->
+        <section class="admin-panel" id="panel-testimonials" role="tabpanel" aria-labelledby="tab-testimonials" v-show="tab === 'testimonials'">
+          <div class="panel-toolbar">
+            <div>
+              <h2>Guest Testimonials</h2>
+              <p class="panel-subtitle">Reviews rotate one by one each time the Home hero scrolls to another photo — you can add more testimonials than photos, reorder them, or hide any temporarily.</p>
+            </div>
+            <button class="button button-small" id="add-testimonial-btn" type="button" @click="openTestimonialModal(null)">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#plus"></use></svg>
+              <span>Add testimonial</span>
+            </button>
+          </div>
+          <div class="testimonials-admin-grid" id="testimonials-admin-grid">
+            <article v-for="(item, idx) in testimonials" :key="item.id" :class="['testimonial-admin-card', { 'is-inactive': !item.active }]">
+              <div class="testimonial-admin-head">
+                <span
+                  :class="['testimonial-admin-stars', { 'is-none': testimonialRating(item) === 0 }]"
+                  :aria-label="testimonialRating(item) > 0 ? testimonialRating(item) + ' out of 5 stars' : null"
+                >{{ testimonialRating(item) > 0 ? '★'.repeat(testimonialRating(item)) : 'No stars' }}</span>
+                <span :class="['pkg-badge', { 'is-paused': !item.active }]">#{{ idx + 1 }} · {{ item.active ? 'Active' : 'Hidden' }}</span>
+              </div>
+              <blockquote class="testimonial-admin-quote">“{{ item.quote }}”</blockquote>
+              <div class="testimonial-admin-byline" v-if="item.author || item.meta">
+                <strong v-if="item.author">{{ item.author }}</strong>
+                <span v-if="item.meta">{{ item.meta }}</span>
+              </div>
+              <div class="testimonial-admin-actions">
+                <button class="button button-outline btn-xs" type="button" :disabled="idx === 0" aria-label="Move testimonial earlier" @click="moveTestimonial(idx, -1)">↑</button>
+                <button class="button button-outline btn-xs" type="button" :disabled="idx === testimonials.length - 1" aria-label="Move testimonial later" @click="moveTestimonial(idx, 1)">↓</button>
+                <span class="spacer"></span>
+                <button class="button button-outline btn-xs" type="button" @click="toggleTestimonialActive(item)">{{ item.active ? 'Hide' : 'Show' }}</button>
+                <button class="button button-outline btn-xs" type="button" @click="openTestimonialModal(item)">
+                  <svg aria-hidden="true"><use href="/assets/shared/icons.svg#edit"></use></svg>
+                  <span>Edit</span>
+                </button>
+                <button class="button btn-xs btn-danger" type="button" :aria-label="'Delete testimonial' + (item.author ? ' by ' + item.author : '')" @click="deleteTestimonial(item)">
+                  <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                </button>
+              </div>
+            </article>
+          </div>
+          <div class="empty-state" id="testimonials-empty" v-if="testimonials.length === 0">
+            <p>No testimonials yet. Click “Add testimonial” to show guest reviews on the Home slideshow.</p>
+          </div>
+        </section>
+
+        <!-- Panel 5: Notifications -->
+        <section class="admin-panel" id="panel-notifications" role="tabpanel" aria-labelledby="tab-notifications" v-show="tab === 'notifications'">
+          <div class="panel-toolbar">
+            <div>
+              <h2>Notifications</h2>
+              <p class="panel-subtitle">Booking alerts sent automatically when guests submit requests, bookings change status, or active bookings are cancelled. Toggle each channel independently via <code>service-config.json</code> or environment variables.</p>
+            </div>
+            <div class="notify-summary-pills">
+              <span id="notifications-summary-pill" :class="['status-pill', notificationsSummary.cls]" aria-live="polite">{{ notificationsSummary.text }}</span>
+              <button class="button button-outline button-small" id="refresh-notifications-btn" type="button" :disabled="notificationsRefreshing" @click="refreshNotifications">Refresh status</button>
+            </div>
+          </div>
+
+          <div id="notifications-list" class="notify-channels-list" aria-live="polite">
+            <section v-for="ch in notifications" :key="ch.id" class="settings-card notify-card">
+              <div class="settings-card-header">
+                <div class="notify-channel-head">
+                  <span class="notify-channel-icon">
+                    <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + channelIcon(ch.id)"></use></svg>
+                  </span>
+                  <div>
+                    <h3>{{ ch.name || ch.id }}</h3>
+                    <p class="panel-subtitle" v-if="ch.description">{{ ch.description }}</p>
+                  </div>
+                </div>
+                <span :class="['status-pill', channelBadge(ch).cls]">{{ channelBadge(ch).label }}</span>
+              </div>
+
+              <dl class="notify-status-grid">
+                <div class="notify-stat-box">
+                  <dt>Provider</dt>
+                  <dd>{{ ch.providerLabel || ch.provider || 'Not set' }}</dd>
+                  <span class="notify-stat-sub" v-if="ch.authMode">{{ ch.authMode }}</span>
+                </div>
+                <div class="notify-stat-box">
+                  <dt>Owner recipients</dt>
+                  <dd>{{ formatRecipients(ch) }}</dd>
+                </div>
+                <div class="notify-stat-box">
+                  <dt>Sender</dt>
+                  <dd>{{ ch.from || 'Not configured' }}</dd>
+                </div>
+                <div class="notify-stat-box">
+                  <dt>Customer alerts</dt>
+                  <dd>{{ ch.customerMode || (ch.notifyCustomer ? 'Enabled' : 'Owner alerts only') }}</dd>
+                </div>
+              </dl>
+
+              <div v-if="ch.reason" :class="['admin-alert', ch.enabled ? 'is-warning' : 'is-info']">
+                {{ ch.configHint ? ch.reason + ' ' + ch.configHint : ch.reason }}
+              </div>
+
+              <form class="test-notify-form" @submit.prevent="sendTestNotification(ch)" novalidate>
+                <div class="test-notify-row">
+                  <label>Test recipient <span class="label-optional">(optional)</span>
+                    <input
+                      v-model="notifyUi[ch.id].to"
+                      :type="safeInputType(ch.testInputType)"
+                      maxlength="160"
+                      :placeholder="ch.testPlaceholder || 'Leave blank to send to default owner recipient'"
+                    >
+                  </label>
+                  <button class="button button-outline" type="submit" :disabled="!ch.canSendTest || notifyUi[ch.id].sending">
+                    {{ notifyUi[ch.id].sending ? 'Sending…' : (ch.testButtonLabel || ('Send test ' + (ch.name || ch.id))) }}
+                  </button>
+                </div>
+                <div
+                  v-if="notifyUi[ch.id].result"
+                  :class="['admin-alert', notifyUi[ch.id].isError ? 'is-error' : 'is-success']"
+                  role="status"
+                >{{ notifyUi[ch.id].result }}</div>
+              </form>
+            </section>
+          </div>
+
+          <div class="empty-state" id="notifications-empty" v-if="notifications.length === 0">
+            <p>No notification channels are registered on this server.</p>
+          </div>
+        </section>
+
+        <!-- Panel 6: Settings -->
+        <section class="admin-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" v-show="tab === 'settings'">
+          <form id="settings-form" class="settings-grid" @submit.prevent="saveSettings" novalidate>
+            <section class="settings-card">
+              <h3>Contact Information</h3>
+              <p class="panel-subtitle">Shown in the Hero contact bar, Contact Us section, and booking WhatsApp links.</p>
+              <div class="form-row">
+                <label>Primary phone / WhatsApp
+                  <input v-model="settings.business.phone" type="tel" placeholder="+91 1234567890" maxlength="35">
+                </label>
+                <label>Secondary phone <span class="label-optional">(optional)</span>
+                  <input v-model="settings.business.secondaryPhone" type="tel" placeholder="+91 1234567890" maxlength="35">
+                </label>
+              </div>
+              <div class="form-row">
+                <label>Contact email
+                  <input v-model="settings.business.email" type="email" placeholder="hello@example.com" maxlength="254">
+                </label>
+                <label>Opening hours
+                  <input v-model="settings.business.hours" placeholder="Every day, 6:00 AM - 6:30 PM" maxlength="100" required>
+                </label>
+              </div>
+              <label>Office / Venue address
+                <input v-model="settings.business.address" placeholder="Main road, City / Venue location" maxlength="180" required>
+              </label>
+              <label>Google Maps directions URL <span class="label-optional">(optional)</span>
+                <input v-model="settings.business.mapUrl" type="url" placeholder="https://maps.google.com/..." maxlength="500">
+              </label>
+            </section>
+
+            <section class="settings-card">
+              <h3>Website Identity &amp; Logo</h3>
+              <p class="panel-subtitle">Controls your business name, logo mark, hero headline, and location details.</p>
+              <div class="logo-picker-row">
+                <span class="logo-preview-circle">
+                  <img v-if="settings.business.logoUrl" :src="assetUrl(settings.business.logoUrl)" alt="Brand logo preview">
+                  <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (settings.business.logoIcon || 'boat')"></use></svg>
+                </span>
+                <div class="logo-picker-actions">
+                  <label class="button button-outline button-small upload-label">
+                    <svg aria-hidden="true"><use href="/assets/shared/icons.svg#upload"></use></svg>
+                    <span>{{ logoUploading ? 'Uploading…' : 'Upload logo image' }}</span>
+                    <input id="logo-upload-input" type="file" accept="image/jpeg,image/png,image/webp" hidden :disabled="logoUploading" @change="uploadLogo">
+                  </label>
+                  <button v-if="settings.business.logoUrl" class="button button-outline btn-xs" type="button" @click="clearLogoUrl">Use icon instead</button>
+                </div>
+              </div>
+              <div class="icon-picker-grid" role="radiogroup" aria-label="Fallback logo icon">
+                <button
+                  v-for="ic in logoIcons"
+                  :key="ic.id"
+                  type="button"
+                  :class="['icon-choice', { 'is-active': !settings.business.logoUrl && (settings.business.logoIcon || 'boat') === ic.id }]"
+                  @click="selectLogoIcon(ic.id)"
+                >
+                  <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + ic.id"></use></svg>
+                  <span>{{ ic.label }}</span>
+                </button>
+              </div>
+              <div class="form-row">
+                <label>Business name
+                  <input v-model="settings.business.name" maxlength="80" required>
+                </label>
+                <label>Location / City
+                  <input v-model="settings.business.village" maxlength="80" required>
+                </label>
+              </div>
+              <div class="form-row">
+                <label>Region / Subtitle
+                  <input v-model="settings.business.region" maxlength="80" required>
+                </label>
+                <label>Service noun <span class="label-optional">(used in alerts, e.g. boat trip, event)</span>
+                  <input v-model="settings.business.serviceNoun" maxlength="60" placeholder="boat trip">
+                </label>
+              </div>
+              <label>Hero headline <span class="label-optional">(line breaks allowed)</span>
+                <textarea v-model="settings.business.tagline" rows="2" maxlength="120" required></textarea>
+              </label>
+              <label>Hero description
+                <textarea v-model="settings.business.description" rows="3" maxlength="260" required></textarea>
+              </label>
+              <label class="checkbox-row">
+                <input v-model="settings.demo" type="checkbox">
+                <span>Show sample/demo website notice on public pages</span>
+              </label>
+            </section>
+
+            <!-- Brand Colors & Theme -->
+            <section class="settings-card settings-card-wide">
+              <div class="settings-card-header">
+                <div>
+                  <h3>Brand Colors &amp; Theme</h3>
+                  <p class="panel-subtitle">Choose a starter palette or customize individual panel colors. Preview updates immediately; click Save to publish.</p>
+                </div>
+                <button class="button button-outline button-small" type="button" id="reset-theme-btn" @click="resetTheme">Reset theme</button>
+              </div>
+              <div class="preset-grid" role="group" aria-label="Theme color presets">
+                <button
+                  v-for="p in themePresets"
+                  :key="p.id"
+                  type="button"
+                  :class="['preset-chip', { 'is-active': settings.theme.preset === p.id }]"
+                  @click="applyThemePreset(p)"
+                >
+                  <strong>{{ p.label }}</strong>
+                  <span class="preset-swatches">
+                    <span class="preset-swatch" :style="{ background: p.header }"></span>
+                    <span class="preset-swatch" :style="{ background: p.primary }"></span>
+                    <span class="preset-swatch" :style="{ background: p.buttonBg }"></span>
+                    <span class="preset-swatch" :style="{ background: p.accent }"></span>
+                    <span class="preset-swatch" :style="{ background: p.background }"></span>
+                  </span>
+                </button>
+              </div>
+              <div class="color-grid">
+                <label v-for="cf in colorFields" :key="cf.key" class="color-field">
+                  <span>{{ cf.label }}</span>
+                  <div class="color-input-pair">
+                    <input type="color" v-model="settings.theme[cf.key]" @input="onThemeColorEdit" :aria-label="cf.label + ' color picker'">
+                    <input type="text" v-model="settings.theme[cf.key]" @change="onThemeColorEdit" maxlength="7" placeholder="#000000">
+                  </div>
+                </label>
+              </div>
+            </section>
+
+            <!-- Pricing, Booking & Package Categories -->
+            <section class="settings-card settings-card-wide">
+              <div>
+                <h3>Pricing, Booking &amp; Package Categories</h3>
+                <p class="panel-subtitle">Control price visibility, booking form fields, capacity limits, and package category names for your business.</p>
+              </div>
+              <div class="feature-toggle-grid">
+                <label class="checkbox-row">
+                  <input type="checkbox" v-model="settings.features.showPricesInPackages">
+                  <span>Show prices on Packages cards &amp; details</span>
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" v-model="settings.features.showPricesInBooking">
+                  <span>Show prices on Booking summary</span>
+                </label>
+                <label class="checkbox-row">
+                  <input type="checkbox" v-model="settings.features.bookingVenueEnabled">
+                  <span>Include venue / hall field in Booking form</span>
+                </label>
+              </div>
+              <div class="labels-grid-3">
+                <label>Hidden-price message
+                  <input v-model="settings.features.priceHiddenText" maxlength="100" placeholder="Custom quote on request">
+                </label>
+                <label>Max capacity per booking (1–{{ maxCapacityCeiling }})
+                  <input v-model.number="settings.features.bookingMaxGuests" type="number" min="1" :max="maxCapacityCeiling" required>
+                </label>
+                <label>Booking submit button text
+                  <input v-model="settings.features.bookingSubmitLabel" maxlength="60" placeholder="Request booking">
+                </label>
+                <label>Date field label
+                  <input v-model="settings.features.bookingDateLabel" maxlength="60" placeholder="Preferred date">
+                </label>
+                <label>Guests / Capacity field label
+                  <input v-model="settings.features.bookingGuestsLabel" maxlength="60" placeholder="Guests">
+                </label>
+                <label>Venue field label <span class="label-optional">(when enabled)</span>
+                  <input v-model="settings.features.bookingVenueLabel" maxlength="80" placeholder="Event venue / hall">
+                </label>
+              </div>
+              <label>Booking notes placeholder hint
+                <input v-model="settings.features.bookingNotesHint" maxlength="160" placeholder="Special requests, theme, or questions…">
+              </label>
+              <div class="labels-group">
+                <div class="settings-card-header">
+                  <h4>Package Categories</h4>
+                  <button class="button button-outline button-small" type="button" @click="addPackageCategory">+ Add category</button>
+                </div>
+                <div class="category-rows">
+                  <div class="category-row" v-for="(cat, ci) in settings.features.packageCategories" :key="ci">
+                    <input v-model="cat.label" maxlength="60" placeholder="Display name (e.g., Banquet Hall)" @blur="syncCategorySlug(cat)">
+                    <input v-model="cat.value" maxlength="40" placeholder="slug (e.g., banquet-hall)">
+                    <button class="button btn-xs btn-danger" type="button" :disabled="settings.features.packageCategories.length <= 1" aria-label="Remove category" @click="removePackageCategory(ci)">Remove</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Page Sections, Menu & Panel Variants -->
+            <section class="settings-card settings-card-wide">
+              <div class="settings-card-header">
+                <div>
+                  <h3>Page Sections, Menu &amp; Panel Variants</h3>
+                  <p class="panel-subtitle">Manage all website sections and top header menu links right here — reorder, show/hide, rename menu labels, pick category panels, or add custom Info &amp; FAQ sections.</p>
+                </div>
+                <div class="toolbar-group section-add-controls">
+                  <select id="add-section-type" v-model="newSectionType" aria-label="Section type to add">
+                    <option v-for="opt in addableSectionOptions" :key="opt.type" :value="opt.type">{{ opt.label }}</option>
+                  </select>
+                  <button class="button button-outline button-small" type="button" id="add-section-btn" @click="addSection">+ Add section</button>
+                  <button class="button button-outline button-small" type="button" id="reset-sections-btn" @click="resetSections">Reset sections</button>
+                </div>
+              </div>
+              <div class="section-order-list" id="section-order-list">
+                <div v-for="(sec, si) in settings.sections" :key="sec.id" :class="['section-order-card', { 'is-disabled': !sec.enabled }]">
+                  <div class="section-order-row">
+                    <span class="section-order-badge">{{ sectionTypeLabels[sec.type] || sec.type }}</span>
+                    <input type="text" v-model="sec.navLabel" maxlength="40" placeholder="Menu label" :aria-label="sec.id + ' menu label'">
+                    <select v-model="sec.panel" :aria-label="sec.id + ' panel variant'">
+                      <option v-for="opt in panelOptionsForType(sec.type)" :key="opt.id" :value="opt.id">{{ opt.label }}</option>
+                    </select>
+                    <label class="checkbox-row">
+                      <input type="checkbox" v-model="sec.enabled">
+                      <span>Visible</span>
+                    </label>
+                    <label class="checkbox-row">
+                      <input type="checkbox" v-model="sec.showInNav" :disabled="!sec.enabled">
+                      <span>In menu</span>
+                    </label>
+                    <div class="section-order-arrows">
+                      <button class="button button-outline btn-xs" type="button" :disabled="si === 0" :aria-label="'Move ' + sec.navLabel + ' up'" @click="moveSection(si, -1)">↑</button>
+                      <button class="button button-outline btn-xs" type="button" :disabled="si === settings.sections.length - 1" :aria-label="'Move ' + sec.navLabel + ' down'" @click="moveSection(si, 1)">↓</button>
+                      <button v-if="isRemovableSection(sec)" class="button btn-xs btn-danger" type="button" :aria-label="'Remove ' + sec.navLabel" @click="removeSection(si)">
+                        <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <p class="section-panel-hint" v-if="panelDescription(sec)">{{ panelDescription(sec) }}</p>
+
+                  <!-- Inline FAQ editor for FAQ sections -->
+                  <div v-if="sec.type === 'faq' && sec.config" class="faq-config-box">
+                    <div class="labels-grid-3">
+                      <label>FAQ eyebrow
+                        <input v-model="sec.config.eyebrow" maxlength="80" placeholder="FREQUENTLY ASKED QUESTIONS">
+                      </label>
+                      <label>FAQ title
+                        <input v-model="sec.config.title" maxlength="120" placeholder="Common questions.">
+                      </label>
+                      <label>FAQ subtitle <span class="label-optional">(optional)</span>
+                        <input v-model="sec.config.subtitle" maxlength="200" placeholder="Quick answers before you book.">
+                      </label>
+                    </div>
+                    <div class="settings-card-header">
+                      <h5>Questions &amp; Answers</h5>
+                      <button class="button button-outline btn-xs" type="button" @click="addFaqItem(sec)">+ Add question</button>
+                    </div>
+                    <div class="faq-config-items">
+                      <div class="faq-config-item" v-for="(item, qi) in sec.config.items" :key="qi">
+                        <div class="faq-config-item-head">
+                          <input type="text" v-model="item.q" maxlength="180" placeholder="Question…">
+                          <button class="button btn-xs btn-danger" type="button" aria-label="Remove question" @click="removeFaqItem(sec, qi)">Remove</button>
+                        </div>
+                        <textarea v-model="item.a" rows="2" maxlength="500" placeholder="Answer…"></textarea>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Inline Custom Info & Highlights editor for Info sections -->
+                  <div v-if="sec.type === 'info' && sec.config" class="faq-config-box">
+                    <div class="labels-grid-3">
+                      <label>Section eyebrow <span class="label-optional">(optional)</span>
+                        <input v-model="sec.config.eyebrow" maxlength="80" placeholder="WHY CHOOSE US">
+                      </label>
+                      <label>Section title
+                        <input v-model="sec.config.title" maxlength="120" placeholder="Our story &amp; venue amenities.">
+                      </label>
+                      <label>Subtitle <span class="label-optional">(optional)</span>
+                        <input v-model="sec.config.subtitle" maxlength="220" placeholder="Everything included when you host with us.">
+                      </label>
+                    </div>
+                    <label>Body text <span class="label-optional">(optional)</span>
+                      <textarea v-model="sec.config.body" rows="2" maxlength="1200" placeholder="Share your story, policies, or venue overview…"></textarea>
+                    </label>
+                    <label class="checkbox-row">
+                      <input type="checkbox" v-model="sec.config.showCta">
+                      <span>Show Booking &amp; Contact buttons in this section</span>
+                    </label>
+                    <div class="settings-card-header">
+                      <h5>Highlight Cards <span class="label-optional">(optional)</span></h5>
+                      <button class="button button-outline btn-xs" type="button" @click="addInfoItem(sec)">+ Add card</button>
+                    </div>
+                    <div class="faq-config-items">
+                      <div class="faq-config-item" v-for="(item, ii) in sec.config.items" :key="ii">
+                        <div class="faq-config-item-head">
+                          <input type="text" v-model="item.title" maxlength="100" placeholder="Card title (e.g., AC Dining Hall, Valet Parking)…">
+                          <button class="button btn-xs btn-danger" type="button" aria-label="Remove card" @click="removeInfoItem(sec, ii)">Remove</button>
+                        </div>
+                        <textarea v-model="item.detail" rows="2" maxlength="320" placeholder="Short description…"></textarea>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-card settings-card-wide">
+              <div class="settings-card-header">
+                <div>
+                  <h3>Header, Hero &amp; Core Section Headings</h3>
+                  <p class="panel-subtitle">Customize your header CTA, hero copy, and built-in section titles directly from Settings. Top menu labels and custom section titles are managed in <strong>Page Sections, Menu &amp; Panel Variants</strong> above.</p>
+                </div>
+                <button class="button button-outline button-small" type="button" id="reset-labels-btn" @click="resetLabels">Reset titles to defaults</button>
+              </div>
+
+              <div class="labels-group">
+                <h4>Top Header</h4>
+                <div class="labels-grid-2">
+                  <label>Brand subtitle <span class="label-optional">(optional)</span>
+                    <input v-model="settings.labels.brandSubtitle" maxlength="60" placeholder="VILLAGE BOAT EXPERIENCES">
+                  </label>
+                  <label>Header action button
+                    <input v-model="settings.labels.headerCta" maxlength="45" placeholder="Plan your visit" required>
+                  </label>
+                </div>
+              </div>
+
+              <div class="labels-group">
+                <h4>Home Hero &amp; Footer</h4>
+                <div class="labels-grid-2">
+                  <label>Hero eyebrow <span class="label-optional">(optional)</span>
+                    <input v-model="settings.labels.heroEyebrow" maxlength="80" placeholder="SMALL VILLAGE. BEAUTIFUL MOMENTS.">
+                  </label>
+                  <label>Hero primary button
+                    <input v-model="settings.labels.heroCta" maxlength="60" placeholder="Find your little escape" required>
+                  </label>
+                  <label>Hero bottom note <span class="label-optional">(optional)</span>
+                    <input v-model="settings.labels.heroNote" maxlength="80" placeholder="A DIFFERENT PACE. A BETTER VIEW.">
+                  </label>
+                  <label>Footer tagline <span class="label-optional">(optional)</span>
+                    <input v-model="settings.labels.footerTagline" maxlength="100" placeholder="Made for slower days.">
+                  </label>
+                </div>
+              </div>
+
+              <div class="labels-group">
+                <h4>Page Section Headings</h4>
+                <div class="labels-sections-grid">
+                  <div class="labels-subbox">
+                    <h5>Packages section</h5>
+                    <label>Eyebrow <span class="label-optional">(optional)</span>
+                      <input v-model="settings.labels.packagesEyebrow" maxlength="80">
+                    </label>
+                    <label>Section title
+                      <input v-model="settings.labels.packagesTitle" maxlength="120" required>
+                    </label>
+                    <label>Subtitle <span class="label-optional">(optional)</span>
+                      <textarea v-model="settings.labels.packagesSubtitle" rows="2" maxlength="260"></textarea>
+                    </label>
+                  </div>
+                  <div class="labels-subbox">
+                    <h5>Photo gallery section</h5>
+                    <label>Eyebrow <span class="label-optional">(optional)</span>
+                      <input v-model="settings.labels.galleryEyebrow" maxlength="80">
+                    </label>
+                    <label>Section title
+                      <input v-model="settings.labels.galleryTitle" maxlength="120" required>
+                    </label>
+                  </div>
+                  <div class="labels-subbox">
+                    <h5>Booking section</h5>
+                    <label>Eyebrow <span class="label-optional">(optional)</span>
+                      <input v-model="settings.labels.bookingEyebrow" maxlength="80">
+                    </label>
+                    <label>Section title
+                      <input v-model="settings.labels.bookingTitle" maxlength="120" required>
+                    </label>
+                    <label>Subtitle <span class="label-optional">(optional)</span>
+                      <textarea v-model="settings.labels.bookingSubtitle" rows="2" maxlength="260"></textarea>
+                    </label>
+                  </div>
+                  <div class="labels-subbox">
+                    <h5>Contact section</h5>
+                    <label>Eyebrow <span class="label-optional">(optional)</span>
+                      <input v-model="settings.labels.contactEyebrow" maxlength="80">
+                    </label>
+                    <label>Section title
+                      <input v-model="settings.labels.contactTitle" maxlength="120" required>
+                    </label>
+                    <label>Subtitle <span class="label-optional">(optional)</span>
+                      <textarea v-model="settings.labels.contactSubtitle" rows="2" maxlength="260"></textarea>
+                    </label>
+                    <div class="form-row">
+                      <label>Callout eyebrow <span class="label-optional">(optional)</span>
+                        <input v-model="settings.labels.contactCtaEyebrow" maxlength="80">
+                      </label>
+                      <label>Callout title
+                        <input v-model="settings.labels.contactCtaTitle" maxlength="140" required>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <div class="settings-submit-bar">
+              <div id="settings-error" class="admin-alert is-error" role="alert" v-if="settingsError">{{ settingsError }}</div>
+              <div class="settings-actions">
+                <button class="button" type="submit" id="save-settings-btn" :disabled="settingsSaving">
+                  {{ settingsSaving ? 'Saving…' : 'Save all settings & titles' }}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <section class="settings-card password-card">
+            <h3>Admin Password</h3>
+            <p class="panel-subtitle">Change the password used to sign in to <code>/admin</code>. Minimum 8 characters.</p>
+            <form id="password-form" class="password-form" @submit.prevent="changePassword" novalidate>
+              <div class="password-row">
+                <label>Current password
+                  <input v-model="passwordForm.currentPassword" type="password" autocomplete="current-password" required>
+                </label>
+                <label>New password
+                  <input v-model="passwordForm.newPassword" type="password" autocomplete="new-password" minlength="8" required>
+                </label>
+                <label>Confirm new password
+                  <input v-model="passwordForm.confirmPassword" type="password" autocomplete="new-password" minlength="8" required>
+                </label>
+              </div>
+              <div id="password-error" class="admin-alert is-error" role="alert" v-if="passwordError">{{ passwordError }}</div>
+              <div class="settings-actions">
+                <button class="button button-outline" type="submit" id="save-password-btn" :disabled="passwordSaving">Update password</button>
+              </div>
+            </form>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <!-- Booking Details Modal -->
+    <dialog class="admin-modal" ref="bookingDialog" id="booking-modal" aria-labelledby="booking-modal-title" @click.self="$refs.bookingDialog.close()">
+      <template v-if="activeBooking">
+        <div class="dialog-heading">
+          <div>
+            <span class="modal-ref" id="modal-booking-ref">{{ activeBooking.reference }}</span>
+            <h3 id="booking-modal-title">Booking Details</h3>
+          </div>
+          <button class="button button-outline button-small" id="close-booking-modal" type="button" @click="$refs.bookingDialog.close()">Close</button>
+        </div>
+
+        <div class="modal-privacy-row" :class="{ 'is-revealed': !activeBooking.masked }">
+          <span id="modal-privacy-note">{{ activeBooking.masked
+            ? 'Customer details are masked by default.'
+            : 'Unmasked customer details shown for this booking.'
+          }}</span>
+          <button class="button button-outline button-small" id="modal-toggle-reveal" type="button" @click="toggleBookingReveal">
+            <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (activeBooking.masked ? 'eye' : 'eye-off')"></use></svg>
+            <span>{{ activeBooking.masked ? 'Reveal customer details' : 'Hide details' }}</span>
+          </button>
+        </div>
+
+        <div class="booking-detail-grid">
+          <section class="detail-box">
+            <p class="eyebrow">CUSTOMER INFORMATION</p>
+            <dl class="detail-list">
+              <div><dt>Full Name</dt><dd id="detail-name">{{ activeBooking.customerName }}</dd></div>
+              <div><dt>Phone</dt><dd id="detail-phone">{{ activeBooking.customerPhone }}</dd></div>
+              <div><dt>Email</dt><dd id="detail-email">{{ activeBooking.customerEmail || 'Not provided' }}</dd></div>
+            </dl>
+            <div class="detail-quick-links" id="detail-quick-links" v-if="bookingQuickLinks.visible">
+              <a class="button button-outline button-small" :href="bookingQuickLinks.callHref">Call guest</a>
+              <a class="button button-small" :href="bookingQuickLinks.waHref" target="_blank" rel="noopener noreferrer">WhatsApp guest</a>
+            </div>
+          </section>
+
+          <section class="detail-box">
+            <p class="eyebrow">BOOKING DETAILS</p>
+            <dl class="detail-list">
+              <div><dt>Package</dt><dd id="detail-package">{{ activeBooking.packageName }}</dd></div>
+              <div><dt>{{ settings.features.bookingDateLabel || 'Date' }}</dt><dd id="detail-date">{{ activeBooking.travelDate }}</dd></div>
+              <div><dt>{{ settings.features.bookingGuestsLabel || 'Guests' }}</dt><dd id="detail-guests">{{ activeBooking.guests }}</dd></div>
+              <div><dt>Submitted</dt><dd id="detail-created">{{ formatDateTime(activeBooking.createdAt) }}</dd></div>
+            </dl>
+          </section>
+        </div>
+
+        <section class="detail-box detail-notes-box">
+          <p class="eyebrow">SPECIAL NOTES</p>
+          <p id="detail-notes">{{ activeBooking.notes || 'No special notes provided.' }}</p>
+        </section>
+
+        <div class="modal-footer-bar">
+          <div class="status-updater">
+            <label for="detail-status-select" class="sr-only">Booking status</label>
+            <select id="detail-status-select" v-model="activeBookingStatus">
+              <option value="pending">Pending</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <button class="button button-small" id="save-booking-status" type="button" @click="saveBookingStatus">Update status</button>
+          </div>
+          <button class="button button-small btn-danger" id="delete-booking-btn" type="button" @click="deleteBooking(activeBooking)">
+            <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+            <span>Delete</span>
+          </button>
+        </div>
+      </template>
+    </dialog>
+
+    <!-- Package Create/Edit Modal -->
+    <dialog class="admin-modal admin-modal-wide" ref="packageDialog" id="package-modal" aria-labelledby="package-modal-title" @click.self="$refs.packageDialog.close()">
+      <div class="dialog-heading">
+        <h3 id="package-modal-title">{{ pkgForm.id ? 'Edit "' + pkgForm.name + '"' : 'Add New Package' }}</h3>
+        <button class="button button-outline button-small" id="close-package-modal" type="button" @click="$refs.packageDialog.close()">Close</button>
+      </div>
+      <form id="package-form" @submit.prevent="savePackage" novalidate>
+        <div class="form-row">
+          <label>Package category
+            <select v-model="pkgForm.packageType">
+              <option v-if="pkgForm.packageType && !packageCategories.some(c => c.value === pkgForm.packageType)" :value="pkgForm.packageType">{{ pkgForm.packageType }}</option>
+              <option v-for="cat in packageCategories" :key="cat.value" :value="cat.value">{{ cat.label }}</option>
+            </select>
+          </label>
+          <label>Capacity
+            <input v-model.number="pkgForm.persons" type="number" min="1" :max="maxCapacityCeiling" required>
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Package name
+            <input v-model="pkgForm.name" placeholder="e.g., Full Day Scenic Boat Cruise" maxlength="120" required>
+          </label>
+          <label>Duration
+            <input v-model="pkgForm.duration" placeholder="e.g., 1 day · 6 Hours" maxlength="120" required>
+          </label>
+        </div>
+        <div class="form-row">
+          <div class="pkg-timing-field">
+            <label for="pkg-timing-input">Timing <span class="label-optional">(optional)</span></label>
+            <div class="pkg-timing-input-row">
+              <input id="pkg-timing-input" v-model="pkgForm.timing" placeholder="e.g., Dec 20, 2026 · 7:30 AM – 6:30 PM" maxlength="120">
+              <button class="button button-outline btn-xs pkg-calendar-btn" id="toggle-timing-picker" type="button" :aria-expanded="String(timingPickerOpen)" aria-controls="pkg-timing-picker" @click="toggleTimingPicker">
+                <svg aria-hidden="true"><use href="/assets/shared/icons.svg#calendar"></use></svg>
+                <span>Calendar</span>
+              </button>
+            </div>
+          </div>
+          <label class="checkbox-row pkg-active-toggle">
+            <input v-model="pkgForm.active" type="checkbox">
+            <span>Active (visible on public website)</span>
+          </label>
+        </div>
+        <div class="pkg-timing-picker" id="pkg-timing-picker" role="group" aria-label="Pick schedule dates and times" v-show="timingPickerOpen">
+          <div class="pkg-timing-grid">
+            <label>Start date <span class="label-optional">(optional)</span>
+              <input id="pkg-timing-start-date" type="date" v-model="timingPicker.startDate" @change="onTimingPickerChange">
+            </label>
+            <label>End date <span class="label-optional">(optional)</span>
+              <input id="pkg-timing-end-date" type="date" v-model="timingPicker.endDate" :min="timingPicker.startDate || null" @change="onTimingPickerChange">
+            </label>
+            <label>Start time <span class="label-optional">(optional)</span>
+              <select id="pkg-timing-start-time" v-model="timingPicker.startTime" @change="onTimingPickerChange">
+                <option value="">Not set</option>
+                <option v-for="slot in startTimeOptions" :key="slot.value" :value="slot.value">{{ slot.label }}</option>
+              </select>
+            </label>
+            <label>End time <span class="label-optional">(optional)</span>
+              <select id="pkg-timing-end-time" v-model="timingPicker.endTime" @change="onTimingPickerChange">
+                <option value="">Not set</option>
+                <option v-for="slot in endTimeOptions" :key="slot.value" :value="slot.value">{{ slot.label }}</option>
+              </select>
+            </label>
+          </div>
+          <div class="pkg-timing-footer">
+            <label :class="['checkbox-row', 'pkg-timing-nextday', { 'is-disabled': Boolean(timingPicker.endDate) }]">
+              <input id="pkg-timing-next-day" type="checkbox" v-model="timingPicker.nextDay" :disabled="Boolean(timingPicker.endDate)" @change="onTimingPickerChange">
+              <span>Ends next day (for overnight trips without an end date)</span>
+            </label>
+            <button class="button button-outline btn-xs" id="clear-timing-picker" type="button" @click="clearTimingPicker">Clear schedule</button>
+          </div>
+        </div>
+        <label>Short summary <span class="label-optional">(optional)</span>
+          <textarea v-model="pkgForm.summary" rows="2" maxlength="240" placeholder="One or two inviting sentences describing this trip."></textarea>
+        </label>
+
+        <div class="pkg-section">
+          <div class="pkg-section-head">
+            <p class="eyebrow">COVER PHOTO</p>
+            <label class="button button-outline button-small upload-label">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#upload"></use></svg>
+              <span>Upload new photo</span>
+              <input id="pkg-photo-upload" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="uploadPackagePhoto">
+            </label>
+          </div>
+          <div :class="['photo-picker-grid', { 'is-overridden': Boolean(pkgForm.imageUrl.trim()) }]" id="pkg-photo-picker" role="radiogroup" aria-label="Choose package cover photo">
+            <button
+              v-for="photo in photos"
+              :key="photo.id"
+              :class="['photo-pick-btn', { 'is-selected': photo.id === pkgForm.imageId }]"
+              type="button"
+              role="radio"
+              :aria-checked="String(photo.id === pkgForm.imageId)"
+              :aria-label="photo.alt"
+              @click="selectPackagePhoto(photo.id)"
+            >
+              <img :src="assetUrl(photo.src)" :alt="photo.alt">
+            </button>
+          </div>
+          <div class="pkg-url-field">
+            <label for="pkg-image-url">Or paste external Image URL <span class="label-optional">(optional https:// link — overrides picker when set)</span></label>
+            <div class="pkg-url-row">
+              <input id="pkg-image-url" v-model="pkgForm.imageUrl" type="url" maxlength="2000" placeholder="https://images.unsplash.com/...">
+              <button class="button button-outline btn-xs" id="clear-image-url" type="button" v-show="pkgForm.imageUrl.trim()" @click="pkgForm.imageUrl = ''">Clear URL</button>
+            </div>
+            <div class="pkg-url-preview" id="pkg-url-preview" v-if="pkgImageUrlValid">
+              <img :src="pkgForm.imageUrl.trim()" alt="External cover photo preview">
+              <span>Using external image URL (click any gallery photo above to switch back)</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="pkg-section">
+          <div class="pkg-section-head">
+            <p class="eyebrow">PRICING TIERS <span class="label-optional">(optional)</span></p>
+            <button class="button button-outline button-small" id="add-pricing-row" type="button" @click="addPricingRow">+ Add tier</button>
+          </div>
+          <div class="pricing-rows" id="pricing-rows">
+            <div class="pricing-tier-row" v-for="(tier, i) in pkgForm.pricing" :key="i">
+              <input v-model="tier.label" placeholder="Tier label (e.g., Adult)" maxlength="60">
+              <input v-model="tier.price" placeholder="Price (e.g., ₹1,250)" maxlength="40">
+              <button class="button btn-xs btn-danger" type="button" aria-label="Remove pricing tier" @click="pkgForm.pricing.splice(i, 1)">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="pkg-section">
+          <div class="pkg-section-head">
+            <p class="eyebrow">INCLUSIONS &amp; HIGHLIGHTS</p>
+            <button class="button button-outline button-small" id="add-inclusion-row" type="button" @click="addInclusionRow">+ Add inclusion</button>
+          </div>
+          <div class="inclusion-rows" id="inclusion-rows">
+            <div class="inclusion-row" v-for="(_, i) in pkgForm.highlights" :key="i">
+              <input v-model="pkgForm.highlights[i]" type="text" placeholder="e.g., Scenic boat cruise with homestyle lunch" maxlength="160">
+              <button class="button btn-xs btn-danger" type="button" aria-label="Remove inclusion" @click="pkgForm.highlights.splice(i, 1)">Remove</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="package-form-error" class="admin-alert is-error" role="alert" v-if="pkgFormError">{{ pkgFormError }}</div>
+        <div class="modal-footer-bar">
+          <button class="button button-outline button-small" id="cancel-package-modal" type="button" @click="$refs.packageDialog.close()">Cancel</button>
+          <button class="button button-small" type="submit" id="save-package-btn" :disabled="pkgSaving">Save package</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Testimonial Create/Edit Modal -->
+    <dialog class="admin-modal" ref="testimonialDialog" id="testimonial-modal" aria-labelledby="testimonial-modal-title" @click.self="$refs.testimonialDialog.close()">
+      <div class="dialog-heading">
+        <h3 id="testimonial-modal-title">{{ testimonialForm.id ? 'Edit Testimonial' : 'Add Testimonial' }}</h3>
+        <button class="button button-outline button-small" id="close-testimonial-modal" type="button" @click="$refs.testimonialDialog.close()">Close</button>
+      </div>
+      <form id="testimonial-form" @submit.prevent="saveTestimonial" novalidate>
+        <label>Guest quote
+          <textarea v-model="testimonialForm.quote" rows="3" maxlength="180" placeholder="e.g. Peacefully quiet backwaters, homestyle lunch, and the kindest local crew." required></textarea>
+        </label>
+        <div class="form-row">
+          <label>Guest name <span class="label-optional">(optional)</span>
+            <input v-model="testimonialForm.author" type="text" maxlength="60" placeholder="e.g. Ananya R.">
+          </label>
+          <label>Trip or city <span class="label-optional">(optional)</span>
+            <input v-model="testimonialForm.meta" type="text" maxlength="60" placeholder="e.g. Hyderabad · Family trip">
+          </label>
+        </div>
+        <div class="form-row">
+          <label>Star rating
+            <select v-model.number="testimonialForm.rating">
+              <option :value="5">★★★★★ (5 stars)</option>
+              <option :value="4">★★★★ (4 stars)</option>
+              <option :value="3">★★★ (3 stars)</option>
+              <option :value="2">★★ (2 stars)</option>
+              <option :value="1">★ (1 star)</option>
+              <option :value="0">Hide stars</option>
+            </select>
+          </label>
+          <label class="checkbox-row testimonial-active-toggle">
+            <input v-model="testimonialForm.active" type="checkbox">
+            <span>Show on Home hero</span>
+          </label>
+        </div>
+        <div id="testimonial-form-error" class="admin-alert is-error" role="alert" v-if="testimonialFormError">{{ testimonialFormError }}</div>
+        <div class="modal-footer-bar">
+          <button class="button button-outline button-small" id="cancel-testimonial-modal" type="button" @click="$refs.testimonialDialog.close()">Cancel</button>
+          <button class="button button-small" type="submit" id="save-testimonial-btn" :disabled="testimonialSaving">Save testimonial</button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+</body>
+</html>

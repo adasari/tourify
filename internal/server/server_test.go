@@ -1,0 +1,1202 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"boat-tourism/internal/cache"
+	"boat-tourism/internal/model"
+	"boat-tourism/internal/notifications"
+	"boat-tourism/internal/notifications/email"
+	"boat-tourism/internal/notifications/whatsapp"
+	"boat-tourism/internal/store"
+)
+
+// minimal 1x1 PNG bytes for upload testing
+var tinyPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+	0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+	0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+	0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+	0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+	0x44, 0xAE, 0x42, 0x60, 0x82,
+}
+
+func newTestServer(t *testing.T) (*httptest.Server, *http.Client) {
+	t.Helper()
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "test.db"), filepath.Join(staticRoot, "site-config.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("bootstrap admin: %v", err)
+	}
+
+	srv, err := New(Config{
+		Store:      st,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return ts, client
+}
+
+func doJSON(t *testing.T, client *http.Client, method, url string, body any, origin string) (*http.Response, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != nil {
+		buf, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		r = bytes.NewReader(buf)
+	}
+	req, err := http.NewRequest(method, url, r)
+	if err != nil {
+		t.Fatalf("new req: %v", err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("do %s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	return resp, data
+}
+
+func TestPublicRoutesAndStaticWhitelist(t *testing.T) {
+	ts, client := newTestServer(t)
+
+	resp, _ := doJSON(t, client, http.MethodGet, ts.URL+"/api/health", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("health status = %d", resp.StatusCode)
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("missing security header")
+	}
+
+	resp, body := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "packages") {
+		t.Fatalf("site config failed: %d", resp.StatusCode)
+	}
+
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/admin/", nil, "")
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/admin" {
+		t.Fatalf("/admin/ should redirect to /admin, got %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/admin", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/admin status = %d", resp.StatusCode)
+	}
+
+	// Non-whitelisted repo/source files must never be served
+	for _, forbidden := range []string{"/go.mod", "/cmd/server/main.go", "/render.yaml", "/service-config.json", "/data/test.db", "/secret"} {
+		resp, _ = doJSON(t, client, http.MethodGet, ts.URL+forbidden, nil, "")
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("expected 404 for %s, got %d", forbidden, resp.StatusCode)
+		}
+	}
+	// Path traversal attempt is redirected/normalized and never returns 200
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/assets/../../go.mod", nil, "")
+	if resp.StatusCode == http.StatusOK {
+		t.Errorf("expected traversal to be blocked, got 200")
+	}
+}
+
+func TestBookingCreationAndAdminMaskingLifecycle(t *testing.T) {
+	ts, client := newTestServer(t)
+
+	// Unauthenticated admin request fails with 401
+	resp, _ := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings", nil, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated, got %d", resp.StatusCode)
+	}
+
+	// Cross-origin booking POST blocked by CSRF check
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName": "Test Guest", "customerPhone": "+91 98765 43210", "travelDate": "2026-09-01", "guests": 2,
+	}, "https://evil.example")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin POST, got %d", resp.StatusCode)
+	}
+
+	// Same-origin booking creation succeeds
+	resp, body := doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Rohan Verma",
+		"customerPhone": "+91 99887 76655",
+		"customerEmail": "rohan.verma@example.com",
+		"travelDate":    "2026-09-01",
+		"guests":        5,
+		"notes":         "Vegetarian lunch",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 booking create, got %d: %s", resp.StatusCode, string(body))
+	}
+
+	// Admin login (wrong password -> 401, right password -> 200)
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "wrong-password",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad password, got %d", resp.StatusCode)
+	}
+
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 login, got %d", resp.StatusCode)
+	}
+
+	// Default bookings list MUST mask PII server-side
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=30d", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bookings list status = %d", resp.StatusCode)
+	}
+	rawStr := string(body)
+	if strings.Contains(rawStr, "Rohan Verma") || strings.Contains(rawStr, "99887") || strings.Contains(rawStr, "rohan.verma@example.com") {
+		t.Fatalf("default bookings response leaked unmasked PII: %s", rawStr)
+	}
+	if !strings.Contains(rawStr, "R**** V****") || !strings.Contains(rawStr, "+91 ******6655") || !strings.Contains(rawStr, "r***@e***.com") {
+		t.Fatalf("expected masked PII in response: %s", rawStr)
+	}
+
+	var listRes struct {
+		Bookings []struct {
+			ID int64 `json:"id"`
+		} `json:"bookings"`
+	}
+	_ = json.Unmarshal(body, &listRes)
+	if len(listRes.Bookings) != 1 {
+		t.Fatalf("expected 1 booking, got %d", len(listRes.Bookings))
+	}
+
+	// Explicit reveal=1 returns unmasked customer details
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings/1?reveal=1", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Rohan Verma") {
+		t.Fatalf("expected revealed details on ?reveal=1, got %d %s", resp.StatusCode, string(body))
+	}
+
+	// Photo upload: reject non-image payload, accept real PNG
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?alt=bad&folder=home", strings.NewReader("not an image"))
+	badReq.Header.Set("Origin", ts.URL)
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatalf("bad upload: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-image upload, got %d", badResp.StatusCode)
+	}
+
+	goodReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?alt=River+View&folder=home&enabled=true", bytes.NewReader(tinyPNG))
+	goodReq.Header.Set("Origin", ts.URL)
+	goodReq.Header.Set("Content-Type", "image/png")
+	goodResp, err := client.Do(goodReq)
+	if err != nil {
+		t.Fatalf("good upload: %v", err)
+	}
+	uploadBody, _ := io.ReadAll(goodResp.Body)
+	goodResp.Body.Close()
+	if goodResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for PNG upload, got %d: %s", goodResp.StatusCode, string(uploadBody))
+	}
+	var photo struct {
+		ID  string `json:"id"`
+		Src string `json:"src"`
+	}
+	_ = json.Unmarshal(uploadBody, &photo)
+
+	// Uploaded image is served back cleanly
+	imgResp, _ := doJSON(t, client, http.MethodGet, ts.URL+"/"+photo.Src, nil, "")
+	if imgResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 serving uploaded photo /%s, got %d", photo.Src, imgResp.StatusCode)
+	}
+
+	// Standalone testimonials CRUD & active filtering on /api/site
+	createTResp, createTBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/testimonials", map[string]any{
+		"quote":  "Unforgettable sunset drift across the river.",
+		"author": "Priya K.",
+		"meta":   "Evening Boat · Visakhapatnam",
+		"rating": 4,
+		"active": true,
+	}, ts.URL)
+	if createTResp.StatusCode != http.StatusCreated || !strings.Contains(string(createTBody), "Priya K.") {
+		t.Fatalf("expected 201 creating testimonial, got %d: %s", createTResp.StatusCode, string(createTBody))
+	}
+	var createdTestimonial struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(createTBody, &createdTestimonial)
+
+	siteResp, siteBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if siteResp.StatusCode != http.StatusOK || !strings.Contains(string(siteBody), "Unforgettable sunset drift across the river.") {
+		t.Fatalf("expected created testimonial in /api/site, got %d", siteResp.StatusCode)
+	}
+
+	// Hide testimonial via PUT and verify omitted from /api/site
+	hideResp, _ := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/testimonials/"+createdTestimonial.ID, map[string]any{
+		"quote":  "Unforgettable sunset drift across the river.",
+		"author": "Priya K.",
+		"meta":   "Evening Boat · Visakhapatnam",
+		"rating": 4,
+		"active": false,
+	}, ts.URL)
+	if hideResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 hiding testimonial, got %d", hideResp.StatusCode)
+	}
+	_, siteBodyAfterHide := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if strings.Contains(string(siteBodyAfterHide), "Unforgettable sunset drift across the river.") {
+		t.Fatalf("hidden testimonial should not appear in /api/site")
+	}
+
+	// Reject invalid testimonial rating
+	badTResp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/testimonials", map[string]any{
+		"quote":  "Great ride",
+		"rating": 7,
+		"active": true,
+	}, ts.URL)
+	if badTResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid testimonial rating, got %d", badTResp.StatusCode)
+	}
+
+	// Delete created testimonial
+	delTResp, _ := doJSON(t, client, http.MethodDelete, ts.URL+"/api/admin/testimonials/"+createdTestimonial.ID, nil, ts.URL)
+	if delTResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting testimonial, got %d", delTResp.StatusCode)
+	}
+
+	// Admin create package with packageType, persons, imageUrl, and highlights
+	pkgResp, pkgBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/packages", map[string]any{
+		"name":        "Riverside Camp Retreat",
+		"packageType": "accommodation",
+		"persons":     2,
+		"duration":    "2 Days",
+		"imageUrl":    "https://images.example.com/camp.jpg",
+		"pricing":     []map[string]string{{"label": "Couple", "price": "₹6,500"}},
+		"highlights":  []string{"Riverside tent stay", "All village meals included"},
+		"active":      true,
+	}, ts.URL)
+	if pkgResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating package with external URL, got %d: %s", pkgResp.StatusCode, string(pkgBody))
+	}
+	if !strings.Contains(string(pkgBody), `"packageType":"accommodation"`) || !strings.Contains(string(pkgBody), `"persons":2`) {
+		t.Fatalf("unexpected package response: %s", string(pkgBody))
+	}
+
+	// Reject non-HTTPS imageUrl on package create
+	badPkgResp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/packages", map[string]any{
+		"name":     "Unsafe URL Trip",
+		"duration": "1 Day",
+		"imageUrl": "http://insecure.example/img.jpg",
+	}, ts.URL)
+	if badPkgResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for http:// imageUrl, got %d", badPkgResp.StatusCode)
+	}
+
+	// Upload custom logo image via POST /api/admin/logo
+	logoReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/logo", bytes.NewReader(tinyPNG))
+	logoReq.Header.Set("Origin", ts.URL)
+	logoReq.Header.Set("Content-Type", "image/png")
+	logoResp, err := client.Do(logoReq)
+	if err != nil {
+		t.Fatalf("logo upload: %v", err)
+	}
+	logoBody, _ := io.ReadAll(logoResp.Body)
+	logoResp.Body.Close()
+	if logoResp.StatusCode != http.StatusCreated || !strings.Contains(string(logoBody), `"logoUrl":"uploads/`) {
+		t.Fatalf("expected 201 for logo upload, got %d: %s", logoResp.StatusCode, string(logoBody))
+	}
+
+	// Update theme, features, and sections via PUT /api/admin/settings and verify on GET /api/site
+	_, curSettingsBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/settings", nil, "")
+	var curSettings map[string]any
+	_ = json.Unmarshal(curSettingsBody, &curSettings)
+	curBiz := curSettings["business"].(map[string]any)
+	curBiz["logoIcon"] = "sparkles"
+	updResp, updBody := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/settings", map[string]any{
+		"demo":     false,
+		"business": curBiz,
+		"theme": map[string]any{
+			"preset":      "royal-maroon",
+			"primary":     "#7a1f3d",
+			"primaryDark": "#4f1227",
+			"header":      "#5a152c",
+			"background":  "#fcf8f4",
+			"buttonBg":    "#f6e6c8",
+			"accent":      "#f2d2db",
+			"ink":         "#2a141b",
+		},
+		"features": map[string]any{
+			"showPricesInPackages": true,
+			"showPricesInBooking":  false,
+			"priceHiddenText":      "Custom quote on request",
+			"bookingDateLabel":     "Event date",
+			"bookingGuestsLabel":   "Expected guests",
+			"bookingMaxGuests":     1000,
+			"bookingNotesHint":     "Venue and decor theme",
+			"bookingSubmitLabel":   "Request event quote",
+			"bookingVenueEnabled":  true,
+			"bookingVenueLabel":    "Event venue",
+			"packageCategories": []map[string]string{
+				{"value": "wedding-decor", "label": "Wedding Decor"},
+				{"value": "corporate", "label": "Corporate Events"},
+			},
+		},
+		"sections": []map[string]any{
+			{"id": "home", "type": "hero", "enabled": true, "showInNav": true, "navLabel": "Home"},
+			{"id": "packages", "type": "packages", "enabled": true, "showInNav": true, "navLabel": "Decor Packages"},
+			{"id": "booking", "type": "booking", "enabled": true, "showInNav": true, "navLabel": "Enquire"},
+			{"id": "gallery", "type": "gallery", "enabled": true, "showInNav": true, "navLabel": "Portfolio"},
+			{
+				"id": "amenities", "type": "info", "panel": "shared/info", "enabled": true, "showInNav": true, "navLabel": "Amenities",
+				"config": map[string]any{
+					"eyebrow": "VENUE HIGHLIGHTS",
+					"title":   "Everything included.",
+					"items":   []map[string]string{{"title": "Power backup", "detail": "24/7 generator support."}},
+				},
+			},
+			{"id": "contact", "type": "contact", "enabled": true, "showInNav": true, "navLabel": "Contact"},
+		},
+	}, ts.URL)
+	if updResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 updating custom settings, got %d: %s", updResp.StatusCode, string(updBody))
+	}
+	_, pubAfterCustom := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if !strings.Contains(string(pubAfterCustom), `"primary":"#7a1f3d"`) || !strings.Contains(string(pubAfterCustom), `"showPricesInBooking":false`) || !strings.Contains(string(pubAfterCustom), `"bookingMaxGuests":1000`) || !strings.Contains(string(pubAfterCustom), `"panel":"shared/info"`) {
+		t.Fatalf("expected updated theme/features/info section in /api/site, got: %s", string(pubAfterCustom))
+	}
+
+	// Logout invalidates session
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/logout", nil, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings", nil, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", resp.StatusCode)
+	}
+}
+
+func TestServerWithCacheLayerEnabledAndDisabled(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	base, err := store.Open(filepath.Join(dir, "cached.db"), filepath.Join(staticRoot, "site-config.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	if _, _, err := base.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	// Enabled cache layer: repeated GET /api/site serves from cache and invalidates on admin edit
+	wrapped := cache.WrapStore(base, cache.Config{Enabled: true, TTL: 10 * time.Minute})
+	cs, ok := wrapped.(*cache.CachedStore)
+	if !ok {
+		t.Fatalf("expected *cache.CachedStore when enabled")
+	}
+
+	srv, err := New(Config{
+		Store:      wrapped,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// First GET /api/site -> cache miss, populates cache; next 2 -> cache hits
+	for i := 0; i < 3; i++ {
+		resp, body := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "River") {
+			t.Fatalf("GET /api/site call %d failed: %d", i, resp.StatusCode)
+		}
+	}
+	st := cs.Cache().Stats()
+	if st.Misses != 1 || st.Hits != 2 {
+		t.Fatalf("expected 1 miss and 2 hits after 3 /api/site calls, got %+v", st)
+	}
+
+	// Login + update business settings -> must immediately invalidate cached /api/site
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+	resp, body := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/settings", map[string]any{
+		"business": map[string]any{
+			"name":        "Cached River Tours",
+			"village":     "Kovvur",
+			"region":      "Godavari Valley",
+			"tagline":     "Scenic village boat cruises",
+			"description": "Guided river cruises and village stays.",
+			"address":     "Main Boat Jetty, Kovvur",
+			"hours":       "Daily 6:00 AM - 7:00 PM",
+			"phone":       "+91 98765 43210",
+			"whatsapp":    "919876543210",
+			"email":       "bookings@riverandreed.in",
+		},
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update settings failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Cached River Tours") {
+		t.Fatalf("expected fresh business name after cache invalidation, got %d %s", resp.StatusCode, string(body))
+	}
+
+	// Disabled cache layer: WrapStore returns raw *store.Store directly
+	unwrapped := cache.WrapStore(base, cache.Config{Enabled: false, TTL: 10 * time.Minute})
+	if unwrapped != base {
+		t.Fatalf("expected WrapStore with Enabled=false to return raw store")
+	}
+}
+
+func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	seedPath := filepath.Join(staticRoot, "site-config.json")
+	base, err := store.Open(filepath.Join(dir, "fallback.db"), seedPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	if _, _, err := base.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	cached := cache.WrapStore(base, cache.Config{Enabled: true, TTL: 10 * time.Minute}).(*cache.CachedStore)
+	repo, err := cache.WrapWithFallback(cached, cache.FallbackConfig{Enabled: true, File: seedPath})
+	if err != nil {
+		t.Fatalf("wrap with fallback: %v", err)
+	}
+
+	srv, err := New(Config{
+		Store:      repo,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Update business name in DB, then fetch /api/site to populate the cache
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+	resp, body := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/settings", map[string]any{
+		"business": map[string]any{
+			"name":        "Live DB Boat Co",
+			"village":     "Kovvur",
+			"region":      "Godavari Valley",
+			"tagline":     "Scenic village boat cruises",
+			"description": "Guided river cruises.",
+			"address":     "Main Jetty",
+			"hours":       "Daily 6 AM - 7 PM",
+			"phone":       "+91 98765 43210",
+			"email":       "bookings@riverandreed.in",
+		},
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update settings failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Live DB Boat Co") {
+		t.Fatalf("expected live DB name before outage, got %d %s", resp.StatusCode, string(body))
+	}
+
+	// Simulate DB failure by closing SQLite
+	_ = base.Close()
+
+	// While cache is warm, GET /api/site still serves cached DB data
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Live DB Boat Co") {
+		t.Fatalf("expected cached DB name while cache warm, got %d %s", resp.StatusCode, string(body))
+	}
+
+	// Once cache is empty while DB is down, GET /api/site serves default JSON from site-config.json
+	cached.Cache().Clear()
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 default JSON fallback when DB down and cache empty, got %d %s", resp.StatusCode, string(body))
+	}
+	var fallbackSite model.SiteConfig
+	if err := json.Unmarshal(body, &fallbackSite); err != nil {
+		t.Fatalf("decode fallback site json: %v", err)
+	}
+	if fallbackSite.Business.Name != "River & Reed" || len(fallbackSite.Packages) == 0 || len(fallbackSite.Photos) == 0 || len(fallbackSite.Testimonials) == 0 {
+		t.Fatalf("unexpected fallback site config: %+v", fallbackSite.Business)
+	}
+
+	// Degraded startup (no DB at all): GET /api/site serves default JSON, POST /api/bookings returns 503
+	degradedRepo, err := cache.WrapWithFallback(nil, cache.FallbackConfig{Enabled: true, File: seedPath})
+	if err != nil {
+		t.Fatalf("degraded fallback: %v", err)
+	}
+	degradedSrv, err := New(Config{
+		Store:      degradedRepo,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads2"),
+	})
+	if err != nil {
+		t.Fatalf("degraded server: %v", err)
+	}
+	dts := httptest.NewServer(degradedSrv)
+	t.Cleanup(dts.Close)
+
+	resp, body = doJSON(t, client, http.MethodGet, dts.URL+"/api/site", nil, "")
+	var degradedSite model.SiteConfig
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &degradedSite) != nil || degradedSite.Business.Name != "River & Reed" {
+		t.Fatalf("degraded GET /api/site failed: %d %s", resp.StatusCode, string(body))
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, dts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Aarav",
+		"customerPhone": "+91 98765 43210",
+		"packageId":     "papikondalu-day",
+		"travelDate":    "2026-12-25",
+		"guests":        2,
+	}, dts.URL)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for POST /api/bookings when DB unavailable, got %d", resp.StatusCode)
+	}
+}
+
+type mockEmailSender struct {
+	mu       sync.Mutex
+	messages []email.Message
+}
+
+func (m *mockEmailSender) Send(_ context.Context, msg email.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.messages = append(m.messages, msg)
+	return nil
+}
+
+func (m *mockEmailSender) Messages() []email.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]email.Message, len(m.messages))
+	copy(out, m.messages)
+	return out
+}
+
+type mockWhatsAppSender struct {
+	mu       sync.Mutex
+	messages []whatsapp.Message
+}
+
+func (m *mockWhatsAppSender) Send(_ context.Context, msg whatsapp.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.messages = append(m.messages, msg)
+	return nil
+}
+
+func (m *mockWhatsAppSender) Messages() []whatsapp.Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]whatsapp.Message, len(m.messages))
+	copy(out, m.messages)
+	return out
+}
+
+func TestServerNotificationsDispatcherEmailAndWhatsApp(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	st, err := store.Open(filepath.Join(dir, "notify.db"), filepath.Join(staticRoot, "site-config.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	emailRec := &mockEmailSender{}
+	emailCh := email.NewNotifierWithSender(email.Config{
+		Enabled:        true,
+		Provider:       email.ProviderBrevo,
+		APIKey:         "xkeysib-never-expose-this",
+		From:           "village@gmail.com",
+		To:             "owner@gmail.com",
+		NotifyCustomer: true,
+		Timeout:        5 * time.Second,
+	}, emailRec)
+
+	waRec := &mockWhatsAppSender{}
+	waCh := whatsapp.NewNotifierWithSender(whatsapp.Config{
+		Enabled:           true,
+		Provider:          whatsapp.ProviderMeta,
+		MetaAccessToken:   "EAAG-never-expose-this",
+		MetaPhoneNumberID: "100200300",
+		To:                "+91 98765 43210",
+		NotifyCustomer:    true,
+		Timeout:           5 * time.Second,
+	}, waRec)
+
+	dispatcher := notifications.NewDispatcher(emailCh, waCh)
+	srv, err := New(Config{
+		Store:         st,
+		RootDir:       staticRoot,
+		UploadsDir:    filepath.Join(dir, "uploads"),
+		Notifications: dispatcher,
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Unauthenticated notification endpoints are rejected
+	resp, _ := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/notifications", nil, "")
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated GET /api/admin/notifications, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/email/test", map[string]string{}, ts.URL)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated test notification, got %d", resp.StatusCode)
+	}
+
+	// Login as admin
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	// GET /api/admin/notifications exposes both channels without leaking secrets
+	resp, body := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/notifications", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get notifications failed: %d %s", resp.StatusCode, string(body))
+	}
+	if strings.Contains(string(body), "xkeysib-never-expose-this") || strings.Contains(string(body), "EAAG-never-expose-this") {
+		t.Fatalf("notifications endpoint leaked credentials")
+	}
+	var notifyResp struct {
+		Channels []notifications.ChannelStatus `json:"channels"`
+	}
+	if err := json.Unmarshal(body, &notifyResp); err != nil {
+		t.Fatalf("decode notifications: %v", err)
+	}
+	if len(notifyResp.Channels) != 2 || notifyResp.Channels[0].ID != "email" || notifyResp.Channels[1].ID != "whatsapp" {
+		t.Fatalf("unexpected channels list: %+v", notifyResp.Channels)
+	}
+	if !notifyResp.Channels[0].Configured || !notifyResp.Channels[1].Configured {
+		t.Fatalf("expected both channels configured: %+v", notifyResp.Channels)
+	}
+
+	// 1. Public booking creation triggers owner + customer on BOTH Email and WhatsApp
+	resp, body = doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Meera Devi",
+		"customerPhone": "+91 98765 00001",
+		"customerEmail": "meera@example.com",
+		"packageId":     "papikondalu-day",
+		"travelDate":    "2026-12-20",
+		"guests":        3,
+		"notes":         "Early morning pickup",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create booking failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	// Fetch booking ID from admin list
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all", nil, "")
+	var listResp struct {
+		Bookings []model.AdminBookingView `json:"bookings"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &listResp) != nil || len(listResp.Bookings) == 0 {
+		t.Fatalf("list bookings failed: %d %s", resp.StatusCode, string(body))
+	}
+	bookingID := listResp.Bookings[0].ID
+
+	// 2. Same-status PATCH triggers NO notification on either channel
+	resp, _ = doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), map[string]any{
+		"status": "pending",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("same-status patch failed: %d", resp.StatusCode)
+	}
+
+	// 3. Status transition pending -> confirmed triggers owner + customer on BOTH channels
+	resp, _ = doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), map[string]any{
+		"status": "confirmed",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirm patch failed: %d", resp.StatusCode)
+	}
+
+	// 4. Deleting active confirmed booking triggers owner + customer on BOTH channels
+	resp, _ = doJSON(t, client, http.MethodDelete, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), nil, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete booking failed: %d", resp.StatusCode)
+	}
+
+	// 5. Unknown channel returns 404
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/slack/test", map[string]string{}, ts.URL)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown channel, got %d", resp.StatusCode)
+	}
+
+	// 6. Email test: invalid -> 400, valid -> 200
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/email/test", map[string]string{"to": "not-an-email"}, ts.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid email test recipient, got %d", resp.StatusCode)
+	}
+	resp, body = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/email/test", map[string]string{"to": "check@gmail.com"}, ts.URL)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "check@gmail.com") {
+		t.Fatalf("test email failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	// 7. WhatsApp test: invalid -> 400, valid -> 200
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/whatsapp/test", map[string]string{"to": "abc"}, ts.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid WhatsApp test recipient, got %d", resp.StatusCode)
+	}
+	resp, body = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/notifications/whatsapp/test", map[string]string{"to": "+91 90000 12345"}, ts.URL)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "+919000012345") {
+		t.Fatalf("test WhatsApp failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	// Drain all async workers via common Dispatcher.Close
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := dispatcher.Close(closeCtx); err != nil {
+		t.Fatalf("dispatcher close: %v", err)
+	}
+
+	// Expected per channel: created (2) + confirmed (2) + deleted (2) + test (1) = 7
+	if len(emailRec.Messages()) != 7 {
+		t.Fatalf("expected 7 emails total, got %d", len(emailRec.Messages()))
+	}
+	if len(waRec.Messages()) != 7 {
+		t.Fatalf("expected 7 WhatsApp messages total, got %d", len(waRec.Messages()))
+	}
+
+	// Independent channel toggle test: Email disabled, WhatsApp enabled
+	emailDisabledRec := &mockEmailSender{}
+	waOnlyRec := &mockWhatsAppSender{}
+	waOnlyDispatcher := notifications.NewDispatcher(
+		email.NewNotifierWithSender(email.Config{Enabled: false, Provider: email.ProviderBrevo}, emailDisabledRec),
+		whatsapp.NewNotifierWithSender(whatsapp.Config{
+			Enabled:          true,
+			Provider:         whatsapp.ProviderTwilio,
+			TwilioAccountSID: "AC123",
+			TwilioAuthToken:  "tok",
+			TwilioFrom:       "+14155238886",
+			To:               "+91 98765 43210",
+			NotifyCustomer:   false,
+		}, waOnlyRec),
+	)
+	srv2, err := New(Config{
+		Store:         st,
+		RootDir:       staticRoot,
+		UploadsDir:    filepath.Join(dir, "uploads2"),
+		Notifications: waOnlyDispatcher,
+	})
+	if err != nil {
+		t.Fatalf("new waOnly server: %v", err)
+	}
+	ts2 := httptest.NewServer(srv2)
+	t.Cleanup(ts2.Close)
+
+	jar2, _ := cookiejar.New(nil)
+	client2 := &http.Client{Jar: jar2}
+	resp, _ = doJSON(t, client2, http.MethodPost, ts2.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts2.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login waOnly server failed: %d", resp.StatusCode)
+	}
+
+	// Booking triggers ONLY WhatsApp (owner-only = 1), 0 emails
+	resp, _ = doJSON(t, client2, http.MethodPost, ts2.URL+"/api/bookings", map[string]any{
+		"customerName":  "Kiran",
+		"customerPhone": "+91 98765 00002",
+		"customerEmail": "kiran@example.com",
+		"packageId":     "papikondalu-day",
+		"travelDate":    "2026-12-21",
+		"guests":        2,
+	}, ts2.URL)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create booking on waOnly server failed: %d", resp.StatusCode)
+	}
+	// Email test returns 400 while WhatsApp test returns 200
+	resp, _ = doJSON(t, client2, http.MethodPost, ts2.URL+"/api/admin/notifications/email/test", map[string]string{}, ts2.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for disabled email channel test, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, client2, http.MethodPost, ts2.URL+"/api/admin/notifications/whatsapp/test", map[string]string{}, ts2.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for enabled whatsapp channel test, got %d", resp.StatusCode)
+	}
+	_ = waOnlyDispatcher.Close(closeCtx)
+	if len(emailDisabledRec.Messages()) != 0 {
+		t.Fatalf("expected 0 emails when email disabled, got %d", len(emailDisabledRec.Messages()))
+	}
+	if len(waOnlyRec.Messages()) != 2 {
+		t.Fatalf("expected 2 WhatsApp messages (1 booking + 1 test), got %d", len(waOnlyRec.Messages()))
+	}
+}
+
+func TestServerEventPlanningProfilePanelSectionsCapacityAndLogoUpload(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	profilePath := filepath.Join(staticRoot, "profiles", "event-planning.json")
+	st, err := store.Open(filepath.Join(dir, "events.db"), profilePath)
+	if err != nil {
+		t.Fatalf("open event profile store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	srv, err := New(Config{
+		Store:      st,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new event server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// 1. Public /api/site returns Event Planning theme, features, 6 sections (incl. FAQ config + events panels)
+	resp, body := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/site failed: %d %s", resp.StatusCode, string(body))
+	}
+	var site model.SiteConfig
+	if err := json.Unmarshal(body, &site); err != nil {
+		t.Fatalf("decode /api/site: %v", err)
+	}
+	if strings.TrimSpace(site.Business.Name) == "" || site.Business.LogoIcon != "sparkles" {
+		t.Fatalf("unexpected business identity: %+v", site.Business)
+	}
+	if site.Features.ShowPricesInBooking || !site.Features.BookingVenueEnabled || site.Features.BookingMaxGuests != 1500 {
+		t.Fatalf("unexpected event features: %+v", site.Features)
+	}
+	if len(site.Sections) != 6 {
+		t.Fatalf("expected 6 sections including FAQ, got %d", len(site.Sections))
+	}
+	var foundFAQ bool
+	for _, sec := range site.Sections {
+		if sec.Type == "packages" && sec.Panel != "events/packages" {
+			t.Fatalf("expected events/packages panel, got %q", sec.Panel)
+		}
+		if sec.Type == "booking" && sec.Panel != "events/booking" {
+			t.Fatalf("expected events/booking panel, got %q", sec.Panel)
+		}
+		if sec.Type == "faq" {
+			foundFAQ = true
+			if sec.Panel != "shared/faq" || sec.Config == nil {
+				t.Fatalf("expected shared/faq with config, got %+v", sec)
+			}
+		}
+	}
+	if !foundFAQ {
+		t.Fatalf("expected faq section in event profile")
+	}
+
+	// 2. Large banquet booking (1200 guests) succeeds; 1501 exceeds configured capacity
+	resp, body = doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Divya & Rohit",
+		"customerPhone": "+91 98765 11223",
+		"packageId":     "grand-banquet-hall",
+		"travelDate":    "2027-11-20",
+		"guests":        1200,
+		"notes":         "Preferred hall: Grand Manor Hall",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for 1200-guest banquet booking, got %d: %s", resp.StatusCode, string(body))
+	}
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Too Large",
+		"customerPhone": "+91 98765 11223",
+		"packageId":     "grand-banquet-hall",
+		"travelDate":    "2027-11-21",
+		"guests":        1501,
+	}, ts.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when guests exceed bookingMaxGuests=1500, got %d", resp.StatusCode)
+	}
+
+	// 3. Admin login + POST /api/admin/logo (valid PNG succeeds, invalid bytes rejected)
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin login failed: %d", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/logo", bytes.NewReader(tinyPNG))
+	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("Origin", ts.URL)
+	logoResp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("upload logo request: %v", err)
+	}
+	logoBody, _ := io.ReadAll(logoResp.Body)
+	logoResp.Body.Close()
+	if logoResp.StatusCode != http.StatusCreated || !strings.Contains(string(logoBody), `"logoUrl":"uploads/`) {
+		t.Fatalf("expected 201 with logoUrl, got %d: %s", logoResp.StatusCode, string(logoBody))
+	}
+
+	badReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/logo", strings.NewReader("not-an-image"))
+	badReq.Header.Set("Content-Type", "image/png")
+	badReq.Header.Set("Origin", ts.URL)
+	badResp, err := client.Do(badReq)
+	if err != nil {
+		t.Fatalf("bad logo request: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid logo image, got %d", badResp.StatusCode)
+	}
+
+	// 4. PUT /api/admin/settings persists custom section panel + FAQ config and reflects on GET /api/site
+	site.Sections[4].NavLabel = "Hall FAQs"
+	site.Sections[4].Config = map[string]any{
+		"heading": "Banquet & Decor Questions",
+		"items": []map[string]string{
+			{"question": "Is valet parking available?", "answer": "Yes, complimentary valet for up to 300 cars."},
+		},
+	}
+	resp, body = doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/settings", map[string]any{
+		"demo":     site.Demo,
+		"business": site.Business,
+		"labels":   site.Labels,
+		"theme":    site.Theme,
+		"features": site.Features,
+		"sections": site.Sections,
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/admin/settings failed: %d %s", resp.StatusCode, string(body))
+	}
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Is valet parking available?") || !strings.Contains(string(body), "Hall FAQs") {
+		t.Fatalf("updated FAQ config did not persist on GET /api/site: %d %s", resp.StatusCode, string(body))
+	}
+}
+
+func TestServerPhotoCategoryUploadUpdateAndSiteExposure(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	profilePath := filepath.Join(staticRoot, "profiles", "event-planning.json")
+	st, err := store.Open(filepath.Join(dir, "photos.db"), profilePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	srv, err := New(Config{
+		Store:      st,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// 1. Seeded photos expose both labeled and unlabeled ("") categories on /api/site
+	resp, body := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/site failed: %d", resp.StatusCode)
+	}
+	var site model.SiteConfig
+	if err := json.Unmarshal(body, &site); err != nil {
+		t.Fatalf("decode /api/site: %v", err)
+	}
+	var sawLabeled, sawUnlabeled bool
+	for _, ph := range site.Photos {
+		if ph.Category == "Banquet Hall" {
+			sawLabeled = true
+		}
+		if ph.Category == "" {
+			sawUnlabeled = true
+		}
+	}
+	if !sawLabeled || !sawUnlabeled {
+		t.Fatalf("expected both labeled and unlabeled seeded photos, got %+v", site.Photos)
+	}
+
+	// 2. Login as admin and upload a labeled photo + an unlabeled photo
+	resp, _ = doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	upload := func(query string) (*http.Response, []byte) {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?"+query, bytes.NewReader(tinyPNG))
+		req.Header.Set("Content-Type", "image/png")
+		req.Header.Set("Origin", ts.URL)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("upload photo %q: %v", query, err)
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		return r, b
+	}
+
+	upResp, upBody := upload("alt=Mandap+arch&folder=gallery&category=Stage+Decor")
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("labeled upload failed: %d %s", upResp.StatusCode, string(upBody))
+	}
+	var createdLabeled model.Photo
+	if err := json.Unmarshal(upBody, &createdLabeled); err != nil {
+		t.Fatalf("decode created photo: %v", err)
+	}
+	if createdLabeled.Category != "Stage Decor" {
+		t.Fatalf("expected category 'Stage Decor', got %q", createdLabeled.Category)
+	}
+
+	// Over-length category on upload returns 400
+	badCatResp, _ := upload("alt=Too+long&folder=gallery&category=" + strings.Repeat("a", 41))
+	if badCatResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >40 char upload category, got %d", badCatResp.StatusCode)
+	}
+
+	// Unlabeled upload defaults to ""
+	unlabeledResp, unlabeledBody := upload("alt=Garden+path&folder=gallery")
+	if unlabeledResp.StatusCode != http.StatusCreated {
+		t.Fatalf("unlabeled upload failed: %d %s", unlabeledResp.StatusCode, string(unlabeledBody))
+	}
+	var createdUnlabeled model.Photo
+	if err := json.Unmarshal(unlabeledBody, &createdUnlabeled); err != nil {
+		t.Fatalf("decode unlabeled photo: %v", err)
+	}
+	if createdUnlabeled.Category != "" {
+		t.Fatalf("expected empty category for unlabeled upload, got %q", createdUnlabeled.Category)
+	}
+
+	// 3. PATCH updates category, clears back to "", and rejects >40 chars
+	resp, body = doJSON(t, client, http.MethodPatch, ts.URL+"/api/admin/photos/"+createdLabeled.ID, map[string]any{
+		"category": "Floral Stage",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"category":"Floral Stage"`) {
+		t.Fatalf("PATCH category update failed: %d %s", resp.StatusCode, string(body))
+	}
+
+	resp, _ = doJSON(t, client, http.MethodPatch, ts.URL+"/api/admin/photos/"+createdLabeled.ID, map[string]any{
+		"category": strings.Repeat("z", 41),
+	}, ts.URL)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >40 char PATCH category, got %d", resp.StatusCode)
+	}
+
+	resp, body = doJSON(t, client, http.MethodPatch, ts.URL+"/api/admin/photos/"+createdLabeled.ID, map[string]any{
+		"category": "",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH clear category failed: %d %s", resp.StatusCode, string(body))
+	}
+	var cleared model.Photo
+	if err := json.Unmarshal(body, &cleared); err != nil || cleared.Category != "" {
+		t.Fatalf("expected cleared category '', got %+v (err=%v)", cleared, err)
+	}
+
+	// Update unlabeled photo to a real label and verify on /api/site
+	resp, _ = doJSON(t, client, http.MethodPatch, ts.URL+"/api/admin/photos/"+createdUnlabeled.ID, map[string]any{
+		"category": "Outdoor Lawn",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH unlabeled->labeled failed: %d", resp.StatusCode)
+	}
+	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"category":"Outdoor Lawn"`) {
+		t.Fatalf("expected updated category on /api/site, got %d %s", resp.StatusCode, string(body))
+	}
+}
+
+
+

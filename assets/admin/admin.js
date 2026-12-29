@@ -1,0 +1,1237 @@
+import { createApp } from "/assets/vendor/vue.esm-browser.prod.js";
+import {
+  applySiteTheme,
+  buildTimeOptions,
+  DEFAULT_SITE_FEATURES,
+  DEFAULT_SITE_LABELS,
+  DEFAULT_SITE_SECTIONS,
+  DEFAULT_SITE_THEME,
+  formatPackageTiming,
+  formatPackageType,
+  formatPersonsLabel,
+  formatTime24To12,
+  LOGO_ICONS,
+  MAX_BOOKING_GUESTS_CEILING,
+  MAX_HIGHLIGHTS,
+  MAX_PRICING_TIERS,
+  PACKAGE_TYPES,
+  packageCoverSrc,
+  parsePackageTiming,
+  phoneDigits,
+  resolveLogoIcon,
+  resolveSiteFeatures,
+  resolveSiteLabels,
+  resolveSiteSections,
+  resolveSiteTheme,
+  THEME_PRESETS
+} from "/assets/shared/shared.js";
+import {
+  DEFAULT_FAQ_ITEMS,
+  DEFAULT_INFO_ITEMS,
+  panelOptionsForType,
+  SECTION_TYPE_LABELS
+} from "/assets/panels/catalog.js";
+import { api, jsonRequest, onUnauthorized, uploadLogoFile, uploadPhotoFile } from "./api.js";
+
+const TIME_SLOTS = buildTimeOptions();
+
+const COLOR_FIELDS = [
+  { key: "primary", label: "Primary brand" },
+  { key: "primaryDark", label: "Primary dark" },
+  { key: "header", label: "Header & hero dark" },
+  { key: "background", label: "Page background" },
+  { key: "buttonBg", label: "Accent button fill" },
+  { key: "accent", label: "Soft highlight" },
+  { key: "ink", label: "Body text" }
+];
+
+const TABS = [
+  { id: "bookings", label: "Bookings", icon: "calendar" },
+  { id: "packages", label: "Packages", icon: "box" },
+  { id: "photos", label: "Photos & Gallery", icon: "image" },
+  { id: "testimonials", label: "Testimonials", icon: "message" },
+  { id: "notifications", label: "Notifications", icon: "bell" },
+  { id: "settings", label: "Settings", icon: "settings" }
+];
+
+function emptyBusiness() {
+  return {
+    name: "", village: "", region: "", tagline: "", description: "",
+    phone: "", secondaryPhone: "", email: "", address: "", hours: "", mapUrl: "",
+    logoIcon: "boat", logoUrl: "", serviceNoun: ""
+  };
+}
+
+function emptyFaqConfig() {
+  return {
+    eyebrow: "FREQUENTLY ASKED QUESTIONS",
+    title: "Common questions.",
+    subtitle: "Quick answers before you request a booking or quote.",
+    items: DEFAULT_FAQ_ITEMS.map(item => ({ q: item.q, a: item.a }))
+  };
+}
+
+function emptyInfoConfig() {
+  return {
+    eyebrow: "GOOD TO KNOW",
+    title: "Why host with us.",
+    subtitle: "Everything you need to know about our team, space, and standards.",
+    body: "",
+    showCta: true,
+    items: DEFAULT_INFO_ITEMS.map(item => ({ title: item.title, detail: item.detail }))
+  };
+}
+
+function normalizeSectionForEditor(sec) {
+  const copy = { ...sec };
+  if (copy.type === "faq") {
+    const raw = (copy.config && typeof copy.config === "object") ? copy.config : {};
+    const items = Array.isArray(raw.items) && raw.items.length
+      ? raw.items.map(it => ({ q: String(it?.q || ""), a: String(it?.a || "") }))
+      : DEFAULT_FAQ_ITEMS.map(item => ({ q: item.q, a: item.a }));
+    copy.config = {
+      eyebrow: typeof raw.eyebrow === "string" ? raw.eyebrow : "FREQUENTLY ASKED QUESTIONS",
+      title: typeof raw.title === "string" ? raw.title : "Common questions.",
+      subtitle: typeof raw.subtitle === "string" ? raw.subtitle : "",
+      items
+    };
+  } else if (copy.type === "info") {
+    const raw = (copy.config && typeof copy.config === "object") ? copy.config : {};
+    const items = Array.isArray(raw.items)
+      ? raw.items.map(it => ({ title: String(it?.title || ""), detail: String(it?.detail || "") }))
+      : DEFAULT_INFO_ITEMS.map(item => ({ title: item.title, detail: item.detail }));
+    copy.config = {
+      eyebrow: typeof raw.eyebrow === "string" ? raw.eyebrow : "GOOD TO KNOW",
+      title: typeof raw.title === "string" ? raw.title : (copy.navLabel || "About us."),
+      subtitle: typeof raw.subtitle === "string" ? raw.subtitle : "",
+      body: typeof raw.body === "string" ? raw.body : "",
+      showCta: raw.showCta !== false,
+      items
+    };
+  }
+  return copy;
+}
+
+function emptyPackageForm(defaultPhotoId = "", defaultType = "sightseeing") {
+  return {
+    id: "", packageType: defaultType, persons: 1, name: "", duration: "",
+    timing: "", summary: "", imageId: defaultPhotoId, imageUrl: "", active: true,
+    pricing: [{ label: "Standard", price: "" }],
+    highlights: [""]
+  };
+}
+
+function emptyTimingPicker() {
+  return { startDate: "", endDate: "", startTime: "", endTime: "", nextDay: false };
+}
+
+function emptyTestimonialForm() {
+  return { id: "", quote: "", author: "", meta: "", rating: 5, active: true };
+}
+
+function assetUrl(src) {
+  if (!src) return "";
+  return src.startsWith("/") || /^https?:\/\//i.test(src) ? src : `/${src}`;
+}
+
+function withCustomTime(value) {
+  const val = String(value || "").trim();
+  if (!val || TIME_SLOTS.some(slot => slot.value === val)) return TIME_SLOTS;
+  const label = formatTime24To12(val);
+  return label ? [...TIME_SLOTS, { value: val, label }] : TIME_SLOTS;
+}
+
+createApp({
+  data() {
+    return {
+      tabs: TABS,
+      logoIcons: LOGO_ICONS,
+      themePresets: THEME_PRESETS,
+      colorFields: COLOR_FIELDS,
+      sectionTypeLabels: SECTION_TYPE_LABELS,
+      maxCapacityCeiling: MAX_BOOKING_GUESTS_CEILING,
+      user: null,
+      brandName: "Admin Portal",
+      brandLogoIcon: "boat",
+      brandLogoUrl: "",
+      tab: "bookings",
+      stats: { last30DaysBookings: 0, totalBookings: 0, activePackages: 0, totalCustomers: 0 },
+
+      // Toast & login
+      toast: { visible: false, message: "", isError: false },
+      toastTimer: 0,
+      loginForm: { username: "", password: "" },
+      loginError: "",
+      loginBusy: false,
+
+      // Bookings
+      bookingRange: "30d",
+      bookingStatus: "all",
+      bookingSearch: "",
+      revealAll: false,
+      bookings: [],
+      activeBooking: null,
+      activeBookingStatus: "pending",
+
+      // Packages & modal
+      packages: [],
+      pkgForm: emptyPackageForm(),
+      pkgFormError: "",
+      pkgSaving: false,
+      timingPickerOpen: true,
+      timingPicker: emptyTimingPicker(),
+
+      // Photos
+      photos: [],
+      uploadPhotoCategory: "",
+
+      // Testimonials & modal
+      testimonials: [],
+      testimonialForm: emptyTestimonialForm(),
+      testimonialFormError: "",
+      testimonialSaving: false,
+
+      // Notifications
+      notifications: [],
+      notifyUi: {},
+      notificationsRefreshing: false,
+
+      // Settings & password
+      settings: {
+        demo: false,
+        business: emptyBusiness(),
+        labels: { ...DEFAULT_SITE_LABELS },
+        theme: { ...DEFAULT_SITE_THEME },
+        features: resolveSiteFeatures(DEFAULT_SITE_FEATURES),
+        sections: DEFAULT_SITE_SECTIONS.map(normalizeSectionForEditor)
+      },
+      logoUploading: false,
+      newSectionType: "info",
+      settingsError: "",
+      settingsSaving: false,
+      passwordForm: { currentPassword: "", newPassword: "", confirmPassword: "" },
+      passwordError: "",
+      passwordSaving: false
+    };
+  },
+
+  computed: {
+    packageCategories() {
+      const list = this.settings?.features?.packageCategories;
+      return Array.isArray(list) && list.length ? list : PACKAGE_TYPES;
+    },
+
+    addableSectionOptions() {
+      const existingTypes = new Set((this.settings?.sections || []).map(s => s.type));
+      const options = [
+        { type: "info", label: "Info / Custom section" },
+        { type: "faq", label: "FAQ section" }
+      ];
+      const coreTypes = [
+        { type: "hero", label: "Hero section" },
+        { type: "packages", label: "Packages section" },
+        { type: "gallery", label: "Gallery section" },
+        { type: "booking", label: "Booking section" },
+        { type: "contact", label: "Contact section" }
+      ];
+      for (const opt of coreTypes) {
+        if (!existingTypes.has(opt.type)) options.push(opt);
+      }
+      return options;
+    },
+
+    photoCategorySuggestions() {
+      const seen = new Set();
+      const labels = [];
+      const add = raw => {
+        const val = String(raw || "").trim();
+        if (!val) return;
+        const key = val.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        labels.push(val);
+      };
+      for (const p of this.photos) add(p.category);
+      for (const c of this.packageCategories) add(c.label);
+      return labels;
+    },
+
+    filteredBookings() {
+      const q = this.bookingSearch.trim().toLowerCase();
+      if (!q) return this.bookings;
+      return this.bookings.filter(b =>
+        [b.reference, b.customerName, b.customerPhone, b.customerEmail, b.packageName, b.travelDate, b.status]
+          .filter(Boolean)
+          .some(val => String(val).toLowerCase().includes(q))
+      );
+    },
+
+    bookingQuickLinks() {
+      const b = this.activeBooking;
+      if (!b || b.masked) return { visible: false, callHref: "", waHref: "" };
+      const digits = phoneDigits(b.customerPhone);
+      if (digits.length < 7) return { visible: false, callHref: "", waHref: "" };
+      const noun = (this.settings?.business?.serviceNoun || "booking").trim();
+      const msg = `Hello ${b.customerName}, regarding your ${noun} ${b.reference} (${b.packageName} on ${b.travelDate}).`;
+      return {
+        visible: true,
+        callHref: `tel:${b.customerPhone.replace(/[^\d+]/g, "")}`,
+        waHref: `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`
+      };
+    },
+
+    pkgImageUrlValid() {
+      return /^https:\/\/[^\s]+$/i.test(this.pkgForm.imageUrl.trim());
+    },
+
+    startTimeOptions() {
+      return withCustomTime(this.timingPicker.startTime);
+    },
+
+    endTimeOptions() {
+      return withCustomTime(this.timingPicker.endTime);
+    },
+
+    notificationsSummary() {
+      const total = this.notifications.length;
+      const active = this.notifications.filter(ch => ch.enabled && ch.configured).length;
+      const pending = this.notifications.filter(ch => ch.enabled && !ch.configured).length;
+      return {
+        text: `${active} of ${total} ${total === 1 ? "channel" : "channels"} active`,
+        cls: active > 0 ? "status-confirmed" : pending > 0 ? "status-pending" : "notify-badge-disabled"
+      };
+    }
+  },
+
+  async mounted() {
+    onUnauthorized(() => {
+      this.user = null;
+      this.revealAll = false;
+      this.loginForm.password = "";
+      this.loginError = "";
+    });
+    // Apply configured public branding & colors to login screen too.
+    try {
+      const pub = await fetch("/api/site", { cache: "no-store" });
+      if (pub.ok) {
+        const cfg = await pub.json();
+        this.applyBrandAndTheme(cfg.theme, cfg.business);
+      }
+    } catch { /* fallback defaults */ }
+    try {
+      const me = await api("/api/admin/me");
+      if (me.authenticated && me.user) {
+        this.user = me.user;
+        await Promise.all([this.refreshDashboardStats(), this.switchTab("bookings")]);
+      }
+    } catch { /* stay on login view */ }
+  },
+
+  methods: {
+    assetUrl,
+    panelOptionsForType,
+    formatPersonsLabel,
+
+    formatPackageCategory(type) {
+      return formatPackageType(type, this.packageCategories);
+    },
+
+    applyBrandAndTheme(theme, business) {
+      if (business?.name) {
+        this.brandName = business.name;
+        document.title = `Admin Dashboard | ${business.name}`;
+      }
+      this.brandLogoIcon = resolveLogoIcon(business);
+      this.brandLogoUrl = String(business?.logoUrl || "").trim();
+      applySiteTheme(theme, business);
+    },
+
+    applySettingsSnapshot(data) {
+      const labels = resolveSiteLabels(data.labels);
+      const business = { ...emptyBusiness(), ...(data.business || {}) };
+      const theme = resolveSiteTheme(data.theme);
+      const features = resolveSiteFeatures(data.features);
+      const sections = resolveSiteSections(data.sections, labels).map(normalizeSectionForEditor);
+      this.settings = {
+        demo: Boolean(data.demo),
+        business,
+        labels,
+        theme,
+        features,
+        sections
+      };
+      this.applyBrandAndTheme(theme, business);
+    },
+
+    showToast(message, isError = false) {
+      this.toast = { visible: true, message, isError };
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { this.toast.visible = false; }, 3800);
+    },
+
+    formatDateTime(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    },
+
+    coverSrc(pkg) {
+      return packageCoverSrc(pkg, this.photos, "/");
+    },
+
+    coverAlt(pkg) {
+      const photo = this.photos.find(p => p.id === pkg.imageId) || this.photos[0];
+      return photo ? photo.alt : pkg.name;
+    },
+
+    /* ==================== AUTH & NAVIGATION ==================== */
+
+    async login() {
+      this.loginError = "";
+      this.loginBusy = true;
+      try {
+        const data = await api("/api/admin/login", jsonRequest("POST", {
+          username: this.loginForm.username.trim(),
+          password: this.loginForm.password
+        }));
+        this.user = data.user;
+        this.loginForm.password = "";
+        await Promise.all([this.refreshDashboardStats(), this.switchTab("bookings")]);
+      } catch (err) {
+        this.loginError = err.message;
+      } finally {
+        this.loginBusy = false;
+      }
+    },
+
+    async logout() {
+      try { await api("/api/admin/logout", { method: "POST" }); } catch { /* ignore */ }
+      this.user = null;
+      this.revealAll = false;
+      this.loginForm = { username: "", password: "" };
+      this.loginError = "";
+    },
+
+    async refreshDashboardStats() {
+      const data = await api("/api/admin/dashboard");
+      if (data.stats) this.stats = data.stats;
+      this.applySettingsSnapshot(data);
+    },
+
+    async switchTab(name) {
+      this.tab = name;
+      const loaders = {
+        bookings: this.loadBookings,
+        packages: this.loadPackages,
+        photos: this.loadPhotos,
+        testimonials: this.loadTestimonials,
+        notifications: this.loadNotifications,
+        settings: this.loadSettings
+      };
+      try {
+        await loaders[name]?.();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    /* ==================== BOOKINGS ==================== */
+
+    async loadBookings() {
+      const params = new URLSearchParams({
+        range: this.bookingRange,
+        status: this.bookingStatus,
+        reveal: this.revealAll ? "1" : "0"
+      });
+      const data = await api(`/api/admin/bookings?${params}`);
+      this.bookings = data.bookings || [];
+      if (data.stats) this.stats = data.stats;
+    },
+
+    async setBookingRange(range) {
+      this.bookingRange = range;
+      await this.loadBookings();
+    },
+
+    async toggleRevealAll() {
+      this.revealAll = !this.revealAll;
+      await this.loadBookings();
+    },
+
+    async openBooking(id, reveal = false) {
+      try {
+        const data = await api(`/api/admin/bookings/${id}?reveal=${reveal ? "1" : "0"}`);
+        this.activeBooking = data;
+        this.activeBookingStatus = data.status;
+        if (!this.$refs.bookingDialog.open) this.$refs.bookingDialog.showModal();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async toggleBookingReveal() {
+      if (!this.activeBooking) return;
+      await this.openBooking(this.activeBooking.id, Boolean(this.activeBooking.masked));
+    },
+
+    async saveBookingStatus() {
+      if (!this.activeBooking) return;
+      try {
+        const updated = await api(`/api/admin/bookings/${this.activeBooking.id}`, jsonRequest("PATCH", {
+          status: this.activeBookingStatus,
+          reveal: !this.activeBooking.masked
+        }));
+        this.activeBooking = updated;
+        this.activeBookingStatus = updated.status;
+        this.showToast(`Booking status updated to ${updated.status}.`);
+        await this.loadBookings();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async deleteBooking(booking) {
+      if (!window.confirm(`Delete booking ${booking.reference}? This cannot be undone.`)) return;
+      try {
+        await api(`/api/admin/bookings/${booking.id}`, { method: "DELETE" });
+        if (this.$refs.bookingDialog.open && this.activeBooking?.id === booking.id) {
+          this.$refs.bookingDialog.close();
+        }
+        this.showToast(`Deleted booking ${booking.reference}.`);
+        await this.loadBookings();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    /* ==================== PACKAGES ==================== */
+
+    async loadPackages() {
+      const data = await api("/api/admin/packages");
+      this.packages = data.packages || [];
+      this.photos = data.photos || [];
+    },
+
+    openPackageModal(pkg) {
+      this.pkgFormError = "";
+      const defaultType = this.packageCategories[0]?.value || "sightseeing";
+      if (pkg) {
+        this.pkgForm = {
+          id: pkg.id,
+          packageType: pkg.packageType || defaultType,
+          persons: pkg.persons || 1,
+          name: pkg.name || "",
+          duration: pkg.duration || "",
+          timing: pkg.timing || "",
+          summary: pkg.summary || "",
+          imageId: pkg.imageId || this.photos[0]?.id || "",
+          imageUrl: pkg.imageUrl || "",
+          active: pkg.active !== false,
+          pricing: pkg.pricing?.length ? pkg.pricing.map(t => ({ ...t })) : [{ label: "Standard", price: "" }],
+          highlights: pkg.highlights?.length ? [...pkg.highlights] : [""]
+        };
+      } else {
+        this.pkgForm = emptyPackageForm(this.photos[0]?.id || "", defaultType);
+      }
+      this.timingPicker = parsePackageTiming(this.pkgForm.timing);
+      this.timingPickerOpen = true;
+      if (!this.$refs.packageDialog.open) this.$refs.packageDialog.showModal();
+    },
+
+    addPricingRow() {
+      if (this.pkgForm.pricing.length >= MAX_PRICING_TIERS) {
+        this.showToast(`Up to ${MAX_PRICING_TIERS} pricing tiers per package.`, true);
+        return;
+      }
+      this.pkgForm.pricing.push({ label: "", price: "" });
+    },
+
+    addInclusionRow() {
+      if (this.pkgForm.highlights.length >= MAX_HIGHLIGHTS) {
+        this.showToast(`Up to ${MAX_HIGHLIGHTS} inclusions per package.`, true);
+        return;
+      }
+      this.pkgForm.highlights.push("");
+    },
+
+    selectPackagePhoto(photoId) {
+      this.pkgForm.imageId = photoId;
+      this.pkgForm.imageUrl = "";
+    },
+
+    toggleTimingPicker() {
+      this.timingPickerOpen = !this.timingPickerOpen;
+      if (this.timingPickerOpen) {
+        this.timingPicker = parsePackageTiming(this.pkgForm.timing);
+      }
+    },
+
+    onTimingPickerChange() {
+      const p = this.timingPicker;
+      if (p.startDate && p.endDate && p.endDate < p.startDate) p.endDate = p.startDate;
+      if (p.endDate) p.nextDay = false;
+      this.pkgForm.timing = formatPackageTiming(p);
+    },
+
+    clearTimingPicker() {
+      this.timingPicker = emptyTimingPicker();
+      this.pkgForm.timing = "";
+    },
+
+    async uploadPackagePhoto(event) {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      try {
+        const category = formatPackageType(this.pkgForm.packageType, this.packageCategories);
+        const photo = await uploadPhotoFile(file, "packages", category);
+        this.photos.push(photo);
+        this.pkgForm.imageId = photo.id;
+        this.pkgForm.imageUrl = "";
+        this.showToast("Photo uploaded and selected.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async savePackage() {
+      this.pkgFormError = "";
+      this.pkgSaving = true;
+      const f = this.pkgForm;
+      const payload = {
+        name: f.name.trim(),
+        packageType: f.packageType,
+        persons: Number.parseInt(f.persons, 10) || 0,
+        duration: f.duration.trim(),
+        timing: f.timing.trim(),
+        summary: f.summary.trim(),
+        imageId: f.imageId,
+        imageUrl: f.imageUrl.trim(),
+        pricing: f.pricing
+          .map(t => ({ label: t.label.trim(), price: t.price.trim() }))
+          .filter(t => t.label || t.price),
+        highlights: f.highlights.map(h => h.trim()).filter(Boolean),
+        active: Boolean(f.active)
+      };
+      const isEdit = Boolean(f.id);
+      const url = isEdit ? `/api/admin/packages/${encodeURIComponent(f.id)}` : "/api/admin/packages";
+      try {
+        await api(url, jsonRequest(isEdit ? "PUT" : "POST", payload));
+        this.$refs.packageDialog.close();
+        this.showToast(isEdit ? "Package updated." : "Package created.");
+        await Promise.all([this.loadPackages(), this.refreshDashboardStats()]);
+      } catch (err) {
+        this.pkgFormError = err.message;
+      } finally {
+        this.pkgSaving = false;
+      }
+    },
+
+    async togglePackageActive(pkg) {
+      try {
+        const nextActive = pkg.active === false;
+        const payload = {
+          name: pkg.name || "",
+          packageType: pkg.packageType || "",
+          persons: Number(pkg.persons) || 0,
+          duration: pkg.duration || "",
+          timing: pkg.timing || "",
+          summary: pkg.summary || "",
+          imageId: pkg.imageId || "",
+          imageUrl: pkg.imageUrl || "",
+          pricing: Array.isArray(pkg.pricing) ? pkg.pricing : [],
+          highlights: Array.isArray(pkg.highlights) ? pkg.highlights : [],
+          active: nextActive
+        };
+        await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, jsonRequest("PUT", payload));
+        this.showToast(nextActive ? `"${pkg.name}" is now visible on the website.` : `"${pkg.name}" is now hidden from the website.`);
+        await Promise.all([this.loadPackages(), this.refreshDashboardStats()]);
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async movePackage(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= this.packages.length) return;
+      const next = [...this.packages];
+      [next[index], next[target]] = [next[target], next[index]];
+      try {
+        const res = await api("/api/admin/packages/order", jsonRequest("PUT", { ids: next.map(p => p.id) }));
+        this.packages = res.packages || next;
+        this.showToast("Package order updated.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async deletePackage(pkg) {
+      if (!window.confirm(`Delete package "${pkg.name}"?`)) return;
+      try {
+        await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, { method: "DELETE" });
+        this.showToast(`Deleted "${pkg.name}".`);
+        await Promise.all([this.loadPackages(), this.refreshDashboardStats()]);
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    /* ==================== PHOTOS ==================== */
+
+    async loadPhotos() {
+      const data = await api("/api/admin/photos");
+      this.photos = data.photos || [];
+    },
+
+    async uploadPhotos(event) {
+      const files = [...(event.target.files || [])];
+      event.target.value = "";
+      if (!files.length) return;
+      const category = this.uploadPhotoCategory.trim();
+      let uploaded = 0;
+      for (const file of files) {
+        try {
+          await uploadPhotoFile(file, "home", category);
+          uploaded++;
+        } catch (err) {
+          this.showToast(`${file.name}: ${err.message}`, true);
+        }
+      }
+      if (uploaded > 0) {
+        const labelNote = category ? ` with label "${category}"` : "";
+        this.showToast(`Uploaded ${uploaded} photo${uploaded === 1 ? "" : "s"}${labelNote}.`);
+        await this.loadPhotos();
+      }
+    },
+
+    async togglePhotoEnabled(photo, event) {
+      const nextVal = event.target.checked;
+      try {
+        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { enabled: nextVal }));
+        photo.enabled = nextVal;
+        this.showToast(nextVal ? "Photo shown on Home & Gallery." : "Photo hidden from Home & Gallery.");
+      } catch (err) {
+        event.target.checked = Boolean(photo.enabled);
+        this.showToast(err.message, true);
+      }
+    },
+
+    async updatePhotoAlt(photo, event) {
+      const nextAlt = event.target.value.trim();
+      if (!nextAlt) { event.target.value = photo.alt; return; }
+      try {
+        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { alt: nextAlt }));
+        photo.alt = nextAlt;
+        this.showToast("Photo caption updated.");
+      } catch (err) {
+        event.target.value = photo.alt;
+        this.showToast(err.message, true);
+      }
+    },
+
+    async updatePhotoCategory(photo, event) {
+      const nextCategory = event.target.value.trim();
+      try {
+        const updated = await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { category: nextCategory }));
+        photo.category = updated.category ?? nextCategory;
+        event.target.value = photo.category;
+        this.showToast(photo.category ? `Gallery label set to "${photo.category}".` : "Gallery label cleared (No label).");
+      } catch (err) {
+        event.target.value = photo.category || "";
+        this.showToast(err.message, true);
+      }
+    },
+
+    async clearPhotoCategory(photo) {
+      try {
+        const updated = await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { category: "" }));
+        photo.category = updated.category ?? "";
+        this.showToast("Gallery label cleared (No label).");
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async updatePhotoFolder(photo, event) {
+      const nextFolder = event.target.value;
+      try {
+        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { folder: nextFolder }));
+        photo.folder = nextFolder;
+        this.showToast("Photo placement updated.");
+      } catch (err) {
+        event.target.value = photo.folder;
+        this.showToast(err.message, true);
+      }
+    },
+
+    async movePhoto(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= this.photos.length) return;
+      const next = [...this.photos];
+      [next[index], next[target]] = [next[target], next[index]];
+      try {
+        const res = await api("/api/admin/photos/order", jsonRequest("PUT", { ids: next.map(p => p.id) }));
+        this.photos = res.photos || next;
+        this.showToast("Photo order updated.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async deletePhoto(photo) {
+      if (!window.confirm(`Delete photo "${photo.alt}"?`)) return;
+      try {
+        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, { method: "DELETE" });
+        this.showToast("Photo deleted.");
+        await this.loadPhotos();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    /* ==================== TESTIMONIALS ==================== */
+
+    async loadTestimonials() {
+      const data = await api("/api/admin/testimonials");
+      this.testimonials = data.testimonials || [];
+    },
+
+    testimonialRating(item) {
+      return Number.isInteger(item.rating) ? item.rating : 5;
+    },
+
+    openTestimonialModal(item) {
+      this.testimonialFormError = "";
+      this.testimonialForm = item
+        ? {
+            id: item.id,
+            quote: item.quote || "",
+            author: item.author || "",
+            meta: item.meta || "",
+            rating: this.testimonialRating(item),
+            active: item.active !== false
+          }
+        : emptyTestimonialForm();
+      if (!this.$refs.testimonialDialog.open) this.$refs.testimonialDialog.showModal();
+    },
+
+    async saveTestimonial() {
+      this.testimonialFormError = "";
+      this.testimonialSaving = true;
+      const f = this.testimonialForm;
+      const payload = {
+        quote: f.quote.trim(),
+        author: f.author.trim(),
+        meta: f.meta.trim(),
+        rating: Number.parseInt(f.rating, 10),
+        active: Boolean(f.active)
+      };
+      if (Number.isNaN(payload.rating)) payload.rating = 5;
+      const isEdit = Boolean(f.id);
+      const url = isEdit ? `/api/admin/testimonials/${encodeURIComponent(f.id)}` : "/api/admin/testimonials";
+      try {
+        await api(url, jsonRequest(isEdit ? "PUT" : "POST", payload));
+        this.$refs.testimonialDialog.close();
+        this.showToast(isEdit ? "Testimonial updated." : "Testimonial added.");
+        await this.loadTestimonials();
+      } catch (err) {
+        this.testimonialFormError = err.message;
+      } finally {
+        this.testimonialSaving = false;
+      }
+    },
+
+    async toggleTestimonialActive(item) {
+      try {
+        await api(`/api/admin/testimonials/${encodeURIComponent(item.id)}`, jsonRequest("PUT", {
+          quote: item.quote,
+          author: item.author || "",
+          meta: item.meta || "",
+          rating: this.testimonialRating(item),
+          active: !item.active
+        }));
+        this.showToast(item.active ? "Testimonial hidden from homepage." : "Testimonial shown on homepage.");
+        await this.loadTestimonials();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async moveTestimonial(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= this.testimonials.length) return;
+      const next = [...this.testimonials];
+      [next[index], next[target]] = [next[target], next[index]];
+      try {
+        const res = await api("/api/admin/testimonials/order", jsonRequest("PUT", { ids: next.map(t => t.id) }));
+        this.testimonials = res.testimonials || next;
+        this.showToast("Testimonial order updated.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    async deleteTestimonial(item) {
+      const label = item.author ? `by ${item.author}` : "this review";
+      if (!window.confirm(`Delete testimonial ${label}?`)) return;
+      try {
+        await api(`/api/admin/testimonials/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        this.showToast("Testimonial deleted.");
+        await this.loadTestimonials();
+      } catch (err) {
+        this.showToast(err.message, true);
+      }
+    },
+
+    /* ==================== NOTIFICATIONS ==================== */
+
+    async loadNotifications() {
+      const data = await api("/api/admin/notifications");
+      this.notifications = Array.isArray(data.channels) ? data.channels : [];
+      for (const ch of this.notifications) {
+        if (!this.notifyUi[ch.id]) {
+          this.notifyUi[ch.id] = { to: "", sending: false, result: "", isError: false };
+        }
+      }
+    },
+
+    async refreshNotifications() {
+      this.notificationsRefreshing = true;
+      try {
+        await this.loadNotifications();
+        this.showToast("Notification channel statuses refreshed.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      } finally {
+        this.notificationsRefreshing = false;
+      }
+    },
+
+    channelIcon(id) {
+      return id === "email" ? "mail" : id === "whatsapp" ? "message" : "bell";
+    },
+
+    channelBadge(ch) {
+      if (ch.enabled && ch.configured) return { label: "Active", cls: "status-confirmed" };
+      if (ch.enabled) return { label: "Needs setup", cls: "status-pending" };
+      return { label: "Disabled", cls: "notify-badge-disabled" };
+    },
+
+    safeInputType(type) {
+      return ["email", "tel", "text", "url"].includes(type) ? type : "text";
+    },
+
+    formatRecipients(ch) {
+      return Array.isArray(ch.recipients) && ch.recipients.length ? ch.recipients.join(", ") : "Not configured";
+    },
+
+    async sendTestNotification(ch) {
+      const ui = this.notifyUi[ch.id];
+      ui.result = "";
+      ui.isError = false;
+      ui.sending = true;
+      try {
+        const data = await api(`/api/admin/notifications/${encodeURIComponent(ch.id)}/test`, jsonRequest("POST", {
+          to: ui.to.trim()
+        }));
+        ui.result = data.message || `Test sent to ${data.recipient}.`;
+        this.showToast(ui.result);
+      } catch (err) {
+        ui.result = err.message;
+        ui.isError = true;
+        this.showToast(err.message, true);
+      } finally {
+        ui.sending = false;
+      }
+    },
+
+    /* ==================== SETTINGS, THEME, SECTIONS & PASSWORD ==================== */
+
+    async loadSettings() {
+      const data = await api("/api/admin/settings");
+      this.applySettingsSnapshot(data);
+    },
+
+    async uploadLogo(event) {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+      this.logoUploading = true;
+      try {
+        const res = await uploadLogoFile(file);
+        this.settings.business.logoUrl = res.logoUrl || "";
+        this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+        this.showToast("Logo uploaded. Click Save all settings to publish.");
+      } catch (err) {
+        this.showToast(err.message, true);
+      } finally {
+        this.logoUploading = false;
+      }
+    },
+
+    clearLogoUrl() {
+      this.settings.business.logoUrl = "";
+      this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+    },
+
+    selectLogoIcon(iconId) {
+      this.settings.business.logoIcon = iconId;
+      this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+    },
+
+    applyThemePreset(preset) {
+      this.settings.theme = {
+        preset: preset.id,
+        primary: preset.primary,
+        primaryDark: preset.primaryDark,
+        header: preset.header,
+        background: preset.background,
+        buttonBg: preset.buttonBg,
+        accent: preset.accent,
+        ink: preset.ink
+      };
+      this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+    },
+
+    onThemeColorEdit() {
+      this.settings.theme.preset = "custom";
+      this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+    },
+
+    resetTheme() {
+      this.settings.theme = { ...DEFAULT_SITE_THEME };
+      this.applyBrandAndTheme(this.settings.theme, this.settings.business);
+      this.showToast("Theme reset to default. Click Save to publish.");
+    },
+
+    addPackageCategory() {
+      if (this.settings.features.packageCategories.length >= 12) {
+        this.showToast("Up to 12 package categories allowed.", true);
+        return;
+      }
+      this.settings.features.packageCategories.push({ value: "", label: "" });
+    },
+
+    removePackageCategory(idx) {
+      if (this.settings.features.packageCategories.length <= 1) return;
+      this.settings.features.packageCategories.splice(idx, 1);
+    },
+
+    syncCategorySlug(cat) {
+      if (!cat.value && cat.label) {
+        cat.value = cat.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+      }
+    },
+
+    moveSection(index, delta) {
+      const target = index + delta;
+      const list = this.settings.sections;
+      if (target < 0 || target >= list.length) return;
+      [list[index], list[target]] = [list[target], list[index]];
+    },
+
+    isRemovableSection(sec) {
+      if (!sec || this.settings.sections.length <= 1) return false;
+      return sec.type === "faq" || sec.type === "info";
+    },
+
+    addSection() {
+      if (this.settings.sections.length >= 16) {
+        this.showToast("Up to 16 page sections allowed.", true);
+        return;
+      }
+      const allowed = this.addableSectionOptions.map(o => o.type);
+      const type = allowed.includes(this.newSectionType) ? this.newSectionType : (allowed[0] || "info");
+      const existingIds = new Set(this.settings.sections.map(s => s.id));
+      const baseId = type === "hero" ? "home" : type;
+      let id = baseId;
+      let n = 2;
+      while (existingIds.has(id)) {
+        id = `${baseId}-${n++}`;
+      }
+      const defaultMeta = {
+        info: { navLabel: "About", panel: "shared/info", config: emptyInfoConfig() },
+        faq: { navLabel: "FAQs", panel: "shared/faq", config: emptyFaqConfig() },
+        hero: { navLabel: this.settings.labels.navHome || "Home", panel: "shared/hero" },
+        packages: { navLabel: this.settings.labels.navPackages || "Packages", panel: "boat/packages" },
+        gallery: { navLabel: this.settings.labels.navGallery || "Photo gallery", panel: "shared/gallery" },
+        booking: { navLabel: this.settings.labels.navBooking || "Booking", panel: "boat/booking" },
+        contact: { navLabel: this.settings.labels.navContact || "Contact us", panel: "shared/contact" }
+      }[type] || { navLabel: "Section", panel: "shared/info", config: emptyInfoConfig() };
+
+      const entry = {
+        id,
+        type,
+        panel: defaultMeta.panel,
+        enabled: true,
+        showInNav: true,
+        navLabel: defaultMeta.navLabel
+      };
+      if (defaultMeta.config) entry.config = defaultMeta.config;
+
+      const contactIdx = this.settings.sections.findIndex(s => s.type === "contact");
+      if (type === "hero") {
+        this.settings.sections.unshift(entry);
+      } else if (type !== "contact" && contactIdx >= 0) {
+        this.settings.sections.splice(contactIdx, 0, entry);
+      } else {
+        this.settings.sections.push(entry);
+      }
+      if (!this.addableSectionOptions.some(o => o.type === this.newSectionType)) {
+        this.newSectionType = this.addableSectionOptions[0]?.type || "info";
+      }
+      const label = SECTION_TYPE_LABELS[type] || type;
+      this.showToast(`${label} section added. Edit details below and click Save Settings to publish.`);
+    },
+
+    removeSection(index) {
+      if (this.settings.sections.length <= 1) return;
+      this.settings.sections.splice(index, 1);
+    },
+
+    addFaqItem(sec) {
+      if (!sec.config) sec.config = emptyFaqConfig();
+      if (!Array.isArray(sec.config.items)) sec.config.items = [];
+      if (sec.config.items.length >= 20) {
+        this.showToast("Up to 20 FAQ questions per section.", true);
+        return;
+      }
+      sec.config.items.push({ q: "", a: "" });
+    },
+
+    removeFaqItem(sec, idx) {
+      if (!sec.config?.items) return;
+      sec.config.items.splice(idx, 1);
+    },
+
+    addInfoItem(sec) {
+      if (!sec.config) sec.config = emptyInfoConfig();
+      if (!Array.isArray(sec.config.items)) sec.config.items = [];
+      if (sec.config.items.length >= 12) {
+        this.showToast("Up to 12 highlight cards per section.", true);
+        return;
+      }
+      sec.config.items.push({ title: "", detail: "" });
+    },
+
+    removeInfoItem(sec, idx) {
+      if (!sec.config?.items) return;
+      sec.config.items.splice(idx, 1);
+    },
+
+    resetSections() {
+      this.settings.sections = DEFAULT_SITE_SECTIONS.map(normalizeSectionForEditor);
+      this.showToast("Sections reset to defaults. Click Save to publish.");
+    },
+
+    panelDescription(sec) {
+      const opt = panelOptionsForType(sec.type).find(o => o.id === sec.panel);
+      return opt?.description || "";
+    },
+
+    resetLabels() {
+      this.settings.labels = { ...DEFAULT_SITE_LABELS };
+      this.showToast("Header & section titles reset to defaults. Click Save to publish.");
+    },
+
+    async saveSettings() {
+      this.settingsError = "";
+      this.settingsSaving = true;
+      const trimValues = obj => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, String(v ?? "").trim()]));
+      const labelsPayload = trimValues(this.settings.labels);
+      const navSyncMap = { hero: "navHome", packages: "navPackages", gallery: "navGallery", booking: "navBooking", contact: "navContact" };
+      const sectionsPayload = this.settings.sections.map(sec => {
+        const navLabel = String(sec.navLabel || "").trim();
+        if (navSyncMap[sec.type] && navLabel) {
+          labelsPayload[navSyncMap[sec.type]] = navLabel;
+        }
+        const clean = {
+          id: String(sec.id || "").trim().toLowerCase(),
+          type: String(sec.type || "").trim().toLowerCase(),
+          panel: String(sec.panel || "").trim().toLowerCase(),
+          enabled: Boolean(sec.enabled),
+          showInNav: Boolean(sec.showInNav),
+          navLabel
+        };
+        if (clean.type === "faq" && sec.config && typeof sec.config === "object") {
+          clean.config = {
+            eyebrow: String(sec.config.eyebrow || "").trim(),
+            title: String(sec.config.title || "").trim(),
+            subtitle: String(sec.config.subtitle || "").trim(),
+            items: (Array.isArray(sec.config.items) ? sec.config.items : [])
+              .map(it => ({ q: String(it?.q || "").trim(), a: String(it?.a || "").trim() }))
+              .filter(it => it.q && it.a)
+          };
+        } else if (clean.type === "info" && sec.config && typeof sec.config === "object") {
+          clean.config = {
+            eyebrow: String(sec.config.eyebrow || "").trim(),
+            title: String(sec.config.title || "").trim(),
+            subtitle: String(sec.config.subtitle || "").trim(),
+            body: String(sec.config.body || "").trim(),
+            showCta: sec.config.showCta !== false,
+            items: (Array.isArray(sec.config.items) ? sec.config.items : [])
+              .map(it => ({ title: String(it?.title || "").trim(), detail: String(it?.detail || "").trim() }))
+              .filter(it => it.title || it.detail)
+          };
+        } else if (sec.config && typeof sec.config === "object") {
+          clean.config = sec.config;
+        }
+        return clean;
+      });
+      const categoriesPayload = (this.settings.features.packageCategories || [])
+        .map(c => ({
+          value: String(c?.value || "").trim().toLowerCase(),
+          label: String(c?.label || "").trim()
+        }))
+        .filter(c => c.value || c.label);
+      const featuresPayload = {
+        showPricesInPackages: Boolean(this.settings.features.showPricesInPackages),
+        showPricesInBooking: Boolean(this.settings.features.showPricesInBooking),
+        priceHiddenText: String(this.settings.features.priceHiddenText || "").trim(),
+        bookingDateLabel: String(this.settings.features.bookingDateLabel || "").trim(),
+        bookingGuestsLabel: String(this.settings.features.bookingGuestsLabel || "").trim(),
+        bookingMaxGuests: Number.parseInt(this.settings.features.bookingMaxGuests, 10) || 50,
+        bookingNotesHint: String(this.settings.features.bookingNotesHint || "").trim(),
+        bookingSubmitLabel: String(this.settings.features.bookingSubmitLabel || "").trim(),
+        bookingVenueEnabled: Boolean(this.settings.features.bookingVenueEnabled),
+        bookingVenueLabel: String(this.settings.features.bookingVenueLabel || "").trim(),
+        packageCategories: categoriesPayload
+      };
+      try {
+        const data = await api("/api/admin/settings", jsonRequest("PUT", {
+          demo: Boolean(this.settings.demo),
+          business: trimValues(this.settings.business),
+          labels: labelsPayload,
+          theme: trimValues(this.settings.theme),
+          features: featuresPayload,
+          sections: sectionsPayload
+        }));
+        this.applySettingsSnapshot(data);
+        this.showToast("Settings, theme, and sections saved and published.");
+      } catch (err) {
+        this.settingsError = err.message;
+      } finally {
+        this.settingsSaving = false;
+      }
+    },
+
+    async changePassword() {
+      this.passwordError = "";
+      const { currentPassword, newPassword, confirmPassword } = this.passwordForm;
+      if (newPassword !== confirmPassword) {
+        this.passwordError = "New password and confirmation do not match.";
+        return;
+      }
+      this.passwordSaving = true;
+      try {
+        await api("/api/admin/password", jsonRequest("POST", { currentPassword, newPassword }));
+        this.passwordForm = { currentPassword: "", newPassword: "", confirmPassword: "" };
+        this.showToast("Admin password updated.");
+      } catch (err) {
+        this.passwordError = err.message;
+      } finally {
+        this.passwordSaving = false;
+      }
+    }
+  }
+}).mount("#admin-app");

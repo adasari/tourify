@@ -1,0 +1,281 @@
+{
+  "version": 1,
+  "demo": true,
+  "business": {
+    "name": "Chalasani Events & Decors",
+    "village": "Mini Bypass Road, Eluru",
+    "region": "Events, Decorations & Function Halls",
+    "tagline": "Celebrate grandly.\nLeave the details to us.",
+    "description": "Air-conditioned banquet halls, handcrafted floral mandapams, and end-to-end event styling tailored for weddings, receptions, and corporate gatherings.",
+    "phone": "+91 1234567890",
+    "secondaryPhone": "+91 1234567890",
+    "email": "events@chalasanigardens.example",
+    "address": "Mini Bypass Road, Eluru",
+    "hours": "Every day, 9:00 AM - 9:00 PM",
+    "mapUrl": "",
+    "logoIcon": "sparkles",
+    "logoUrl": "",
+    "serviceNoun": "event enquiry"
+  },
+  "theme": {
+    "preset": "royal-maroon",
+    "primary": "#7a1f3d",
+    "primaryDark": "#5a142b",
+    "header": "#4c1024",
+    "background": "#fbf8f4",
+    "buttonBg": "#f6e7c8",
+    "accent": "#f2d29b",
+    "ink": "#261a1e"
+  },
+  "labels": {
+    "brandSubtitle": "EVENTS · DECOR · BANQUET HALLS",
+    "navHome": "Home",
+    "navPackages": "Halls & Packages",
+    "navGallery": "Gallery",
+    "navBooking": "Enquire",
+    "navContact": "Contact us",
+    "headerCta": "Request quote",
+    "heroEyebrow": "GRAND HALLS. BESPOKE FLORAL DECOR.",
+    "heroCta": "Explore halls & packages",
+    "heroNote": "WEDDINGS · RECEPTIONS · CORPORATE EVENTS",
+    "packagesEyebrow": "SPACES & STYLING PACKAGES",
+    "packagesTitle": "Designed around your celebration.",
+    "packagesSubtitle": "Compare hall capacities, lighting, and decor inclusions.\nRequest a custom quote tailored to your guest count and theme.",
+    "galleryEyebrow": "RECENT CELEBRATIONS",
+    "galleryTitle": "Crafted down to every petal.",
+    "bookingEyebrow": "CHECK AVAILABILITY & QUOTE",
+    "bookingTitle": "Plan your event with us.",
+    "bookingSubtitle": "Select a hall or decor package, share your date and expected capacity, and our coordinator will prepare a tailored quote.",
+    "contactEyebrow": "VISIT OUR BANQUET DESK",
+    "contactTitle": "Contact us.",
+    "contactSubtitle": "Want a private hall walkthrough, custom floral mockup, or date hold? Reach our event desk directly.",
+    "contactCtaEyebrow": "HOLD YOUR DATE",
+    "contactCtaTitle": "Request hall availability and a custom decor quote.",
+    "footerTagline": "Spaces crafted for unforgettable celebrations."
+  },
+  "features": {
+    "showPricesInPackages": true,
+    "showPricesInBooking": false,
+    "priceHiddenText": "Custom quote prepared after consultation",
+    "bookingDateLabel": "Event date",
+    "bookingGuestsLabel": "Expected guests (capacity)",
+    "bookingMaxGuests": 1500,
+    "bookingNotesHint": "Event type, color theme, floral preferences, dining setup, or special timings…",
+    "bookingSubmitLabel": "Request event quote",
+    "bookingVenueEnabled": true,
+    "bookingVenueLabel": "Preferred hall or external venue",
+    "packageCategories": [
+      { "value": "banquet-hall", "label": "Banquet Hall" },
+      { "value": "wedding-decor", "label": "Wedding & Stage Decor" },
+      { "value": "celebration", "label": "Birthday & Private Events" },
+      { "value": "corporate", "label": "Corporate Gatherings" }
+    ]
+  },
+  "sections": [
+    {
+      "id": "home",
+      "type": "hero",
+      "panel": "shared/hero",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "Home"
+    },
+    {
+      "id": "packages",
+      "type": "packages",
+      "panel": "events/packages",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "Halls & Packages"
+    },
+    {
+      "id": "gallery",
+      "type": "gallery",
+      "panel": "shared/gallery",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "Gallery"
+    },
+    {
+      "id": "booking",
+      "type": "booking",
+      "panel": "events/booking",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "Enquire"
+    },
+    {
+      "id": "faq",
+      "type": "faq",
+      "panel": "shared/faq",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "FAQs",
+      "config": {
+        "eyebrow": "FREQUENTLY ASKED QUESTIONS",
+        "title": "Planning & hall FAQs.",
+        "subtitle": "Common questions about banquet hall capacity, decor customization, and date holds.",
+        "items": [
+          {
+            "q": "Can we book the banquet hall and decorations together or separately?",
+            "a": "Both options are available. You can reserve our function hall with full in-house floral & stage styling, or hire our decoration team for an external venue."
+          },
+          {
+            "q": "How is pricing calculated for weddings and large receptions?",
+            "a": "Every event quote depends on expected guest capacity, floral selection, lighting rigging, and hall duration. Submit an enquiry and we share an itemized quote within 24 hours."
+          },
+          {
+            "q": "Are parking, bridal suites, and power backup included with the banquet halls?",
+            "a": "Yes. Both Grand Manor Hall and Emerald Banquet include valet-ready parking, two air-conditioned bridal/green rooms, and 100% DG generator backup."
+          },
+          {
+            "q": "Can we schedule an in-person hall walkthrough before confirming?",
+            "a": "Absolutely — message us on WhatsApp or submit an enquiry noting your preferred visit day and our coordinator will host a walkthrough."
+          }
+        ]
+      }
+    },
+    {
+      "id": "contact",
+      "type": "contact",
+      "panel": "shared/contact",
+      "enabled": true,
+      "showInNav": true,
+      "navLabel": "Contact us"
+    }
+  ],
+  "photos": [
+    {
+      "id": "hall-main",
+      "src": "assets/home/images/lake.jpg",
+      "alt": "Replace with your Grand Banquet Hall showcase photo in Admin -> Photos",
+      "enabled": true,
+      "folder": "home",
+      "category": "Banquet Hall"
+    },
+    {
+      "id": "stage-decor",
+      "src": "assets/packages/images/village.jpg",
+      "alt": "Replace with your Wedding Stage & Floral Decor photo in Admin -> Photos",
+      "enabled": true,
+      "folder": "packages",
+      "category": "Stage Decor"
+    },
+    {
+      "id": "reception-lights",
+      "src": "assets/gallery/images/sunset.jpg",
+      "alt": "Replace with your Reception Hall Lighting photo in Admin -> Photos",
+      "enabled": true,
+      "folder": "gallery",
+      "category": ""
+    }
+  ],
+  "testimonials": [
+    {
+      "id": "divya-wedding",
+      "quote": "The floral mandapam and warm chandelier lighting inside the Grand Hall left all 900 guests speechless. Seamless coordination from start to finish.",
+      "author": "Divya & Rohit",
+      "meta": "Wedding & Reception · Grand Hall",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "meena-sangeet",
+      "quote": "Our sangeet decor matched the mood board to the exact shade of marigold and gold. Dedicated hall staff handled every last-minute request calmly.",
+      "author": "Meena S.",
+      "meta": "Sangeet Night · 450 guests",
+      "rating": 5,
+      "active": true
+    },
+    {
+      "id": "arjun-summit",
+      "quote": "Clean acoustics, reliable LED wall setup, and punctual dining turnover for our annual leadership summit. Best banquet venue we have booked.",
+      "author": "Arjun P.",
+      "meta": "Corporate Summit · 150 guests",
+      "rating": 5,
+      "active": true
+    }
+  ],
+  "packages": [
+    {
+      "id": "grand-banquet-hall",
+      "name": "Grand Manor Banquet Hall",
+      "packageType": "banquet-hall",
+      "persons": 1200,
+      "duration": "Full day · 16 Hours",
+      "timing": "6:00 AM – 10:00 PM",
+      "summary": "Pillarless centrally air-conditioned function hall with separate dining pavilion, bridal suites, and full floral stage decor.",
+      "pricing": [
+        { "label": "Hall + Basic Lighting", "price": "From ₹1,85,000" },
+        { "label": "Hall + Signature Decor", "price": "Custom quote" }
+      ],
+      "highlights": [
+        "18,000 sq. ft. pillarless A/C banquet hall with 8,000 sq. ft. dining lawn",
+        "Floating capacity up to 1,200 guests and 750 theater seating",
+        "Two air-conditioned bridal & family suites plus valet parking for 220 cars",
+        "Custom floral entrance arch, stage backdrop, and chandelier dimming",
+        "100% power backup and dedicated on-site venue manager"
+      ],
+      "imageId": "hall-main"
+    },
+    {
+      "id": "royal-wedding-decor",
+      "name": "Royal Mandapam & Stage Decor",
+      "packageType": "wedding-decor",
+      "persons": 600,
+      "duration": "1 event",
+      "timing": "Custom setup & handover",
+      "summary": "Bespoke fresh-flower mandapam, pathway styling, photobooth lounge, and ambient warm lighting — in-house or at your chosen venue.",
+      "pricing": [
+        { "label": "Classic Floral Theme", "price": "From ₹95,000" },
+        { "label": "Bespoke Designer Theme", "price": "Custom quote" }
+      ],
+      "highlights": [
+        "Fresh marigold, jasmine, or pastel rose mandapam architecture",
+        "Coordinated welcome signage, aisle lanterns, and seating drapes",
+        "Dedicated photo-op floral wall with warm spotlighting",
+        "3D mood-board approval prior to event day",
+        "Complete overnight installation and post-event teardown"
+      ],
+      "imageId": "stage-decor"
+    },
+    {
+      "id": "emerald-reception-hall",
+      "name": "Emerald Hall — Receptions & Celebrations",
+      "packageType": "celebration",
+      "persons": 250,
+      "duration": "Half day · 8 Hours",
+      "timing": "4:00 PM – 11:30 PM",
+      "summary": "Intimate boutique banquet hall ideal for engagements, milestone birthdays, naming ceremonies, and family receptions.",
+      "pricing": [
+        { "label": "Hall + Theme Decor", "price": "Custom quote" }
+      ],
+      "highlights": [
+        "Boutique A/C hall accommodating up to 250 guests comfortably",
+        "Customizable balloon, neon, or floral backdrop stage",
+        "In-house DJ console, ambient uplighting, and buffet counter setup",
+        "Complimentary guest suite and parking assistance"
+      ],
+      "imageId": "reception-lights"
+    },
+    {
+      "id": "executive-conference-suite",
+      "name": "Executive Conference Hall & AV Suite",
+      "packageType": "corporate",
+      "persons": 150,
+      "duration": "Full day · 9 Hours",
+      "timing": "8:30 AM – 5:30 PM",
+      "summary": "Professional conference hall with LED stage screen, dual wireless microphones, high-speed Wi-Fi, and breakout dining.",
+      "pricing": [
+        { "label": "Full-Day Venue & AV", "price": "Custom quote" }
+      ],
+      "highlights": [
+        "Flexible classroom, U-shape, or theater seating up to 150 delegates",
+        "12-ft HD LED wall, podium mic, and dedicated AV technician",
+        "High-speed enterprise Wi-Fi and registration welcome desk",
+        "Separate lounge for coffee breaks and executive lunch"
+      ],
+      "imageId": "hall-main"
+    }
+  ]
+}
