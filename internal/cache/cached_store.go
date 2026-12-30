@@ -400,6 +400,24 @@ func clonePackage(p model.Package) model.Package {
 		copy(highlights, p.Highlights)
 		p.Highlights = highlights
 	}
+	if p.Exclusions != nil {
+		exclusions := make([]string, len(p.Exclusions))
+		copy(exclusions, p.Exclusions)
+		p.Exclusions = exclusions
+	}
+	if p.Itinerary != nil {
+		itinerary := make([]model.ItineraryDay, len(p.Itinerary))
+		for i, day := range p.Itinerary {
+			d := day
+			if day.Stops != nil {
+				stops := make([]model.ItineraryStop, len(day.Stops))
+				copy(stops, day.Stops)
+				d.Stops = stops
+			}
+			itinerary[i] = d
+		}
+		p.Itinerary = itinerary
+	}
 	return p
 }
 

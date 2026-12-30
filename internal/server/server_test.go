@@ -577,6 +577,10 @@ func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
 	}
 
 	// Once cache is empty while DB is down, GET /api/site serves default JSON from site-config.json
+	expectedDefault, err := cache.LoadDefaultSiteConfig(seedPath)
+	if err != nil {
+		t.Fatalf("load expected default config: %v", err)
+	}
 	cached.Cache().Clear()
 	resp, body = doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
 	if resp.StatusCode != http.StatusOK {
@@ -586,7 +590,7 @@ func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
 	if err := json.Unmarshal(body, &fallbackSite); err != nil {
 		t.Fatalf("decode fallback site json: %v", err)
 	}
-	if fallbackSite.Business.Name != "River & Reed" || len(fallbackSite.Packages) == 0 || len(fallbackSite.Photos) == 0 || len(fallbackSite.Testimonials) == 0 {
+	if fallbackSite.Business.Name != expectedDefault.Business.Name || len(fallbackSite.Packages) == 0 || len(fallbackSite.Photos) == 0 || len(fallbackSite.Testimonials) == 0 {
 		t.Fatalf("unexpected fallback site config: %+v", fallbackSite.Business)
 	}
 
@@ -608,7 +612,7 @@ func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
 
 	resp, body = doJSON(t, client, http.MethodGet, dts.URL+"/api/site", nil, "")
 	var degradedSite model.SiteConfig
-	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &degradedSite) != nil || degradedSite.Business.Name != "River & Reed" {
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &degradedSite) != nil || degradedSite.Business.Name != expectedDefault.Business.Name {
 		t.Fatalf("degraded GET /api/site failed: %d %s", resp.StatusCode, string(body))
 	}
 	resp, _ = doJSON(t, client, http.MethodPost, dts.URL+"/api/bookings", map[string]any{
@@ -1197,6 +1201,104 @@ func TestServerPhotoCategoryUploadUpdateAndSiteExposure(t *testing.T) {
 		t.Fatalf("expected updated category on /api/site, got %d %s", resp.StatusCode, string(body))
 	}
 }
+
+func TestPackageItineraryAPIRoundTrip(t *testing.T) {
+	ts, client := newTestServer(t)
+
+	// Login as admin
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	// Create a multi-day package with reporting point, important notes, exclusions, and day-by-day itinerary
+	createResp, createBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/packages", map[string]any{
+		"name":           "3-Day Valley Explorer",
+		"packageType":    "accommodation",
+		"persons":        2,
+		"duration":       "3 days · 2 nights",
+		"timing":         "Day 1 7:30 AM – Day 3 8:30 PM",
+		"summary":        "Hills, river cruise, and waterfalls.",
+		"reportingPoint": "Report at Rajahmundry office by 7:15 AM.",
+		"importantNotes": "Carry photo ID and warm jacket.",
+		"imageId":        "lake",
+		"pricing":        []map[string]string{{"label": "Adult", "price": "₹6,500"}},
+		"highlights":     []string{"Godavari boat cruise", "2 nights stay"},
+		"exclusions":     []string{"Entry tickets", "Personal snacks"},
+		"itinerary": []map[string]any{
+			{
+				"title":      "River Cruise",
+				"facilities": "Breakfast, lunch & dinner",
+				"stops": []map[string]string{
+					{"time": "7:30 AM", "detail": "Road transfer to boat point."},
+					{"time": "1:00 PM", "detail": "Perantapalli village visit & lunch."},
+				},
+			},
+			{
+				"title":      "Waterfalls & Hills",
+				"facilities": "Breakfast, lunch & cottage stay",
+				"stops": []map[string]string{
+					{"time": "8:30 AM", "detail": "Maredumilli waterfalls & ghat drive."},
+				},
+			},
+		},
+		"active": true,
+	}, ts.URL)
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 creating itinerary package, got %d: %s", createResp.StatusCode, string(createBody))
+	}
+	var created model.Package
+	if err := json.Unmarshal(createBody, &created); err != nil {
+		t.Fatalf("decode created package: %v", err)
+	}
+	if len(created.Itinerary) != 2 || len(created.Exclusions) != 2 || created.ReportingPoint == "" {
+		t.Fatalf("created package missing itinerary/exclusions/reportingPoint: %+v", created)
+	}
+
+	// Verify /api/site exposes full itinerary details
+	siteResp, siteBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	var pubSite model.SiteConfig
+	if siteResp.StatusCode != http.StatusOK || json.Unmarshal(siteBody, &pubSite) != nil {
+		t.Fatalf("GET /api/site failed: %d %s", siteResp.StatusCode, string(siteBody))
+	}
+	var found *model.Package
+	for i := range pubSite.Packages {
+		if pubSite.Packages[i].ID == created.ID {
+			found = &pubSite.Packages[i]
+			break
+		}
+	}
+	if found == nil ||
+		found.ReportingPoint != "Report at Rajahmundry office by 7:15 AM." ||
+		len(found.Exclusions) != 2 ||
+		len(found.Itinerary) != 2 ||
+		found.Itinerary[0].Stops[1].Detail != "Perantapalli village visit & lunch." {
+		t.Fatalf("expected full itinerary on /api/site, got: %+v", found)
+	}
+
+	// Update via PUT preserves and updates itinerary
+	created.Itinerary[0].Title = "Godavari River Cruise"
+	updResp, updBody := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/packages/"+created.ID, created, ts.URL)
+	if updResp.StatusCode != http.StatusOK || !strings.Contains(string(updBody), "Godavari River Cruise") {
+		t.Fatalf("expected 200 updating itinerary package, got %d: %s", updResp.StatusCode, string(updBody))
+	}
+
+	// Reject invalid itinerary day without title
+	badResp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/packages", map[string]any{
+		"name":     "Broken Itinerary",
+		"duration": "2 days",
+		"imageId":  "lake",
+		"itinerary": []map[string]any{
+			{"title": "", "stops": []map[string]string{{"detail": "Depart"}}},
+		},
+	}, ts.URL)
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for blank itinerary day title, got %d", badResp.StatusCode)
+	}
+}
+
 
 
 

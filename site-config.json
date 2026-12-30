@@ -91,6 +91,8 @@
       "duration": "1 day",
       "timing": "7:30 AM – 6:30 PM",
       "summary": "A relaxed full-day river cruise through quiet hills, scenic bends, and a peaceful riverside village stop.",
+      "reportingPoint": "Report at Rajahmundry boat point / Pushkar Ghat by 7:15 AM (road transfer to Gandipochamma jetty departs 7:30 AM).",
+      "importantNotes": "Carry a valid government photo ID for boarding clearance. Light cotton clothing, sunglasses, and comfortable walking sandals are recommended.",
       "pricing": [
         { "label": "Adult", "price": "₹1,500" },
         { "label": "Child", "price": "₹1,200" }
@@ -98,11 +100,93 @@
       "highlights": [
         "Scenic boat cruise along calm wooded river gorges",
         "Riverside village walk and scenic valley lookout points",
-        "Homestyle lunch and evening tea served on board",
+        "Homestyle breakfast, veg lunch, and evening tea served on board",
         "Life jackets and experienced local boat crew",
         "Relaxed return to the village jetty by sunset"
       ],
+      "exclusions": [
+        "Personal snacks, bottled beverages, and camera fees",
+        "Pickup or drop beyond Rajahmundry city limits"
+      ],
+      "itinerary": [
+        {
+          "title": "Rajahmundry to Papikondalu & Perantapalli",
+          "facilities": "Morning breakfast, homestyle vegetarian lunch on board, and evening tea with snacks",
+          "stops": [
+            { "time": "7:30 AM – 9:00 AM", "detail": "Road journey from Rajahmundry to Gandipochamma boating point with river-view stops." },
+            { "time": "9:30 AM", "detail": "Check-in and boat departure along the Godavari with breakfast served on board." },
+            { "time": "11:30 AM", "detail": "Enter the scenic Papikondalu mountain gorge — open-deck views and photography." },
+            { "time": "1:00 PM", "detail": "Reach Perantapalli village; visit Sri Ramakrishna Muni Vatika and Veereswara Swamy temple, followed by lunch." },
+            { "time": "3:00 PM – 5:30 PM", "detail": "Relaxed return cruise back to the jetty with evening tea served on deck." },
+            { "time": "6:30 PM", "detail": "Road transfer back to Rajahmundry." }
+          ]
+        }
+      ],
       "imageId": "lake"
+    },
+    {
+      "id": "papikondalu-lambasingi-3day",
+      "name": "Papikondalu, Maredumilli & Lambasingi",
+      "packageType": "accommodation",
+      "persons": 2,
+      "duration": "3 days · 2 nights",
+      "timing": "Day 1 7:30 AM – Day 3 9:00 PM",
+      "summary": "A 3-day river-and-hills getaway combining the Papikondalu Godavari cruise, Maredumilli forest waterfalls, and misty Lambasingi valleys.",
+      "reportingPoint": "Report at Rajahmundry office by 7:30 AM on Day 1. Pickup available from Rajahmundry Railway Station / Bus Stand.",
+      "importantNotes": "Minimum 2 adults per booking; rooms are allotted on 4-sharing (private couple upgrade available on request). Carry original photo ID, light woolens for Lambasingi mornings, and comfortable shoes.",
+      "pricing": [
+        { "label": "Adult (4-sharing)", "price": "₹6,500" },
+        { "label": "Child (5–10 yrs)", "price": "₹5,200" },
+        { "label": "Couple Private Room", "price": "₹14,800" }
+      ],
+      "highlights": [
+        "Full Papikondalu river cruise with temple visit at Perantapalli",
+        "Maredumilli forest viewpoints, Jalatarangini & Amruthadhara waterfalls",
+        "Misty sunrise at Lambasingi viewpoints, Kothapalli waterfalls & coffee plantations",
+        "AC / Non-AC road transfers and 2 nights stay (Maredumilli & Lambasingi)",
+        "All scheduled meals across 3 days plus evening campfire"
+      ],
+      "exclusions": [
+        "Entry tickets at waterfalls, eco-parks, and local jeep transfers where required",
+        "Personal shopping, tips, and meals outside the scheduled menu",
+        "Travel insurance or train/bus tickets to Rajahmundry"
+      ],
+      "itinerary": [
+        {
+          "title": "Rajahmundry to Papikondalu & Maredumilli",
+          "facilities": "Breakfast, homestyle veg lunch on boat, evening tea, veg/non-veg dinner & AC/Non-AC stay at Maredumilli",
+          "stops": [
+            { "time": "7:30 AM – 9:30 AM", "detail": "Road transfer from Rajahmundry to Gandipochamma boating point via Polavaram project view." },
+            { "time": "9:30 AM", "detail": "Board the river cruiser and sail through scenic Godavari gorges with breakfast on board." },
+            { "time": "1:00 PM", "detail": "Arrive at Perantapalli village; visit Ramakrishna Muni Vatika & temple, followed by traditional lunch." },
+            { "time": "3:00 PM – 5:00 PM", "detail": "Return cruise to Pochavaram / Gandipochamma jetty with sunset views on deck." },
+            { "time": "5:30 PM – 8:00 PM", "detail": "Scenic forest road journey to Maredumilli resort; check in, freshen up, campfire, and dinner." }
+          ]
+        },
+        {
+          "title": "Maredumilli Waterfalls to Lambasingi Hills",
+          "facilities": "Breakfast, lunch at Maredumilli, evening tea, veg/non-veg dinner & cozy cottage/tent stay at Lambasingi",
+          "stops": [
+            { "time": "7:30 AM", "detail": "Morning coffee and breakfast at Maredumilli resort." },
+            { "time": "8:30 AM – 1:00 PM", "detail": "Visit Jalatarangini waterfalls, Amruthadhara waterfalls, Manyam viewpoint, and bamboo chicken tasting stop." },
+            { "time": "1:00 PM", "detail": "Homestyle lunch at Maredumilli before beginning the ghat road climb." },
+            { "time": "2:00 PM – 6:30 PM", "detail": "Drive through Chinturu & Sileru valleys to Lambasingi (Andhra Kashmir); check in and evening bonfire." },
+            { "time": "8:30 PM", "detail": "Hot veg/non-veg dinner and overnight stay in misty hill cottages." }
+          ]
+        },
+        {
+          "title": "Lambasingi Sunrise, Kothapalli & Return",
+          "facilities": "Early morning tea, breakfast, lunch en route & evening drop at Rajahmundry",
+          "stops": [
+            { "time": "5:30 AM – 7:30 AM", "detail": "Early morning visit to Cheruvulavenam sunrise viewpoint above the cloud valley." },
+            { "time": "8:00 AM", "detail": "Return to stay for hot breakfast and check-out." },
+            { "time": "9:30 AM – 1:00 PM", "detail": "Explore Kothapalli waterfalls, Tajangi reservoir, and local strawberry & coffee gardens." },
+            { "time": "1:30 PM", "detail": "Lunch stop en route during the return ghat descent." },
+            { "time": "3:00 PM – 9:00 PM", "detail": "Comfortable road journey back with drop-off at Rajahmundry Railway Station / Bus Stand." }
+          ]
+        }
+      ],
+      "imageId": "village"
     },
     {
       "id": "papikondalu-overnight",
@@ -112,6 +196,8 @@
       "duration": "2 days",
       "timing": "7:30 AM – 6:30 PM Next Day",
       "summary": "Stay overnight in quiet riverside camps or cottages and wake up to misty hill views on the water.",
+      "reportingPoint": "Report at Rajahmundry jetty office by 7:15 AM (road transfer included to boarding point).",
+      "importantNotes": "Bamboo cottages and riverside tents are allocated in booking order. Mobile network is limited inside the valley — inform family before departure.",
       "pricing": [
         { "label": "Adult", "price": "₹4,500" },
         { "label": "Child", "price": "₹3,800" },
@@ -125,6 +211,34 @@
         "Quiet morning water views before the return cruise",
         "Life jackets and dedicated local crew throughout"
       ],
+      "exclusions": [
+        "Personal beverages, boating add-ons, and camera charges",
+        "Early check-in or hotel stay in Rajahmundry prior to Day 1"
+      ],
+      "itinerary": [
+        {
+          "title": "Godavari Cruise & Kolluru Bamboo Huts",
+          "facilities": "Breakfast, veg lunch on boat, evening tea, campfire dinner & bamboo cottage/tent stay",
+          "stops": [
+            { "time": "7:30 AM – 9:30 AM", "detail": "Road transfer from Rajahmundry to Gandipochamma jetty and check-in." },
+            { "time": "9:30 AM – 1:30 PM", "detail": "Scenic boat ride through the Papikondalu hills with breakfast and lunch served on board." },
+            { "time": "2:30 PM", "detail": "Arrive at Kolluru / Koruturu riverside camp; check into bamboo huts or river-facing tents." },
+            { "time": "4:30 PM – 6:30 PM", "detail": "Guided village trail, sandbank walk, and sunset photography along the Godavari." },
+            { "time": "7:30 PM", "detail": "Riverside campfire with local folk stories followed by hot dinner." }
+          ]
+        },
+        {
+          "title": "Misty Morning Walk & Return Cruise",
+          "facilities": "Morning tea, breakfast, homestyle lunch on return cruise & evening snacks",
+          "stops": [
+            { "time": "6:30 AM", "detail": "Wake up to river mist with hot tea and an optional short forest walk." },
+            { "time": "8:30 AM", "detail": "Breakfast at camp and leisure time by the water." },
+            { "time": "11:30 AM", "detail": "Check out and board the return boat with brief stopover at Perantapalli ashram." },
+            { "time": "1:30 PM – 5:30 PM", "detail": "Lunch on board and scenic downstream cruise back to the jetty." },
+            { "time": "6:30 PM", "detail": "Road drop back at Rajahmundry." }
+          ]
+        }
+      ],
       "imageId": "village"
     },
     {
@@ -135,6 +249,7 @@
       "duration": "1 day",
       "timing": "7:00 AM – 6:30 PM",
       "summary": "Combine a morning road transfer to the boat jetty with a scenic river cruise and village stopover.",
+      "reportingPoint": "Report at Bhadrachalam temple road pickup counter by 7:00 AM for transfer to Pochavaram boating point.",
       "pricing": [
         { "label": "Adult", "price": "₹1,400" },
         { "label": "Child", "price": "₹1,100" }
@@ -145,6 +260,21 @@
         "Riverside stopover for local sights and photos",
         "Simple homestyle lunch and refreshments included",
         "Smooth return transfer back by early evening"
+      ],
+      "exclusions": [
+        "Temple darshan tickets and personal expenses"
+      ],
+      "itinerary": [
+        {
+          "title": "Bhadrachalam to Pochavaram & Papikondalu",
+          "facilities": "Morning breakfast, homestyle vegetarian lunch on board, and evening tea",
+          "stops": [
+            { "time": "7:00 AM – 9:00 AM", "detail": "Road transfer from Bhadrachalam to Pochavaram boating point via Parnasala route." },
+            { "time": "9:30 AM", "detail": "Board cruise boat; sail into the Papikondalu valley with breakfast served on board." },
+            { "time": "1:00 PM", "detail": "Stopover at Perantapalli village & temple with homestyle lunch." },
+            { "time": "3:00 PM – 6:30 PM", "detail": "Return boat cruise to Pochavaram and road transfer back to Bhadrachalam." }
+          ]
+        }
       ],
       "imageId": "sunset"
     }

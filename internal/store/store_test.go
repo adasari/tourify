@@ -479,3 +479,142 @@ func TestTestimonialsCRUDReorderAndLegacyMigration(t *testing.T) {
 		t.Fatalf("expected migrated legacy testimonial, got %+v err=%v", migratedItems, err)
 	}
 }
+
+func TestPackageItineraryPersistenceAndMigration(t *testing.T) {
+	st := openTestStore(t)
+
+	// Verify seeded 3-day package loads with reporting point, notes, exclusions, and 3 itinerary days
+	cfg, err := st.GetPublicSiteConfig()
+	if err != nil {
+		t.Fatalf("GetPublicSiteConfig: %v", err)
+	}
+	var threeDay *model.Package
+	for i := range cfg.Packages {
+		if cfg.Packages[i].ID == "papikondalu-lambasingi-3day" {
+			threeDay = &cfg.Packages[i]
+			break
+		}
+	}
+	if threeDay == nil || len(threeDay.Itinerary) != 3 || threeDay.ReportingPoint == "" || len(threeDay.Exclusions) == 0 {
+		t.Fatalf("expected seeded 3-day itinerary package, got: %+v", threeDay)
+	}
+
+	photos, err := st.ListPhotos()
+	if err != nil || len(photos) == 0 {
+		t.Fatalf("ListPhotos: %v", err)
+	}
+
+	// Upsert package with multi-day itinerary, reportingPoint, importantNotes, and exclusions
+	saved, err := st.UpsertPackage("", model.Package{
+		Name:           "Maredumilli & River 2-Day",
+		PackageType:    "accommodation",
+		Persons:        2,
+		Duration:       "2 days · 1 night",
+		ImageID:        photos[0].ID,
+		ReportingPoint: "Rajahmundry Pushkar Ghat at 7:00 AM",
+		ImportantNotes: "Carry valid photo ID and light woolens.",
+		Pricing:        []model.PriceTier{{Label: "Adult", Price: "₹4,900"}},
+		Highlights:     []string{"River boat cruise", "Resort stay"},
+		Exclusions:     []string{"Personal snacks", "Camera fees"},
+		Itinerary: []model.ItineraryDay{
+			{
+				Title:      "River cruise to Maredumilli",
+				Facilities: "Breakfast, lunch & dinner",
+				Stops: []model.ItineraryStop{
+					{Time: "7:30 AM", Detail: "Depart Rajahmundry by road."},
+					{Time: "10:00 AM", Detail: "Board river cruise boat."},
+				},
+			},
+			{
+				Title:      "Waterfalls & return",
+				Facilities: "Breakfast & lunch",
+				Stops: []model.ItineraryStop{
+					{Detail: "Morning waterfall trail and afternoon drop."},
+				},
+			},
+		},
+		Active: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPackage with itinerary: %v", err)
+	}
+	if saved.ReportingPoint != "Rajahmundry Pushkar Ghat at 7:00 AM" ||
+		saved.ImportantNotes != "Carry valid photo ID and light woolens." ||
+		len(saved.Exclusions) != 2 ||
+		len(saved.Itinerary) != 2 ||
+		len(saved.Itinerary[0].Stops) != 2 ||
+		saved.Itinerary[1].Stops[0].Time != "" {
+		t.Fatalf("persisted package details mismatch: %+v", saved)
+	}
+
+	// Reject invalid itinerary & exclusions
+	badCases := []model.Package{
+		{
+			Name: "No Day Title", Duration: "1 day", ImageID: photos[0].ID, Active: true,
+			Itinerary: []model.ItineraryDay{{Title: "  ", Stops: []model.ItineraryStop{{Detail: "Cruise"}}}},
+		},
+		{
+			Name: "Empty Day", Duration: "1 day", ImageID: photos[0].ID, Active: true,
+			Itinerary: []model.ItineraryDay{{Title: "Day 1", Facilities: "", Stops: nil}},
+		},
+		{
+			Name: "Empty Stop Detail", Duration: "1 day", ImageID: photos[0].ID, Active: true,
+			Itinerary: []model.ItineraryDay{{Title: "Day 1", Stops: []model.ItineraryStop{{Time: "9:00 AM", Detail: "  "}}}},
+		},
+		{
+			Name: "Too Many Exclusions", Duration: "1 day", ImageID: photos[0].ID, Active: true,
+			Exclusions: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13"},
+		},
+	}
+	for _, bad := range badCases {
+		if _, err := st.UpsertPackage("", bad); err == nil {
+			t.Fatalf("expected validation error for package %q", bad.Name)
+		}
+	}
+
+	// Legacy migration test: packages table before reporting_point / important_notes / exclusions_json / itinerary_json
+	legacyPath := filepath.Join(t.TempDir(), "legacy-itinerary.db")
+	legacyStore, err := Open(legacyPath, filepath.Join("..", "..", "site-config.json"))
+	if err != nil {
+		t.Fatalf("Open legacy seed: %v", err)
+	}
+	if _, err := legacyStore.db.Exec(`
+		CREATE TABLE packages_pre_itinerary (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			package_type TEXT NOT NULL DEFAULT 'sightseeing',
+			persons INTEGER NOT NULL DEFAULT 1,
+			duration TEXT NOT NULL,
+			timing TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			pricing_json TEXT NOT NULL DEFAULT '[]',
+			highlights_json TEXT NOT NULL DEFAULT '[]',
+			image_id TEXT NOT NULL REFERENCES photos(id) ON DELETE RESTRICT,
+			image_url TEXT NOT NULL DEFAULT '',
+			active INTEGER NOT NULL DEFAULT 1,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO packages_pre_itinerary SELECT id, name, package_type, persons, duration, timing, summary, pricing_json, highlights_json, image_id, image_url, active, sort_order, created_at, updated_at FROM packages;
+		DROP TABLE packages;
+		ALTER TABLE packages_pre_itinerary RENAME TO packages;
+	`); err != nil {
+		t.Fatalf("simulate pre-itinerary schema: %v", err)
+	}
+	_ = legacyStore.Close()
+
+	migrated, err := Open(legacyPath, filepath.Join("..", "..", "site-config.json"))
+	if err != nil {
+		t.Fatalf("reopen pre-itinerary db for auto-migration: %v", err)
+	}
+	defer migrated.Close()
+	pkgs, err := migrated.ListPackages(false)
+	if err != nil || len(pkgs) == 0 {
+		t.Fatalf("expected migrated packages, got %+v err=%v", pkgs, err)
+	}
+	if pkgs[0].ReportingPoint != "" || len(pkgs[0].Exclusions) != 0 || len(pkgs[0].Itinerary) != 0 {
+		t.Fatalf("expected empty default itinerary fields on legacy rows, got %+v", pkgs[0])
+	}
+}
+

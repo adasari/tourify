@@ -32,10 +32,14 @@ import {
   collectPhotoLabelOptions,
   filterPhotosByLabels,
   filterPackagesByCategories,
+  parsePackageHash,
   MAX_PHOTOS,
   MAX_PACKAGES,
   MAX_PRICING_TIERS,
-  MAX_HIGHLIGHTS
+  MAX_HIGHLIGHTS,
+  MAX_EXCLUSIONS,
+  MAX_ITINERARY_DAYS,
+  MAX_STOPS_PER_DAY
 } from "../assets/shared/shared.js";
 import { PANEL_CATALOG, panelOptionsForType } from "../assets/panels/catalog.js";
 import { DEFAULT_CAROUSEL_INTERVAL_MS, setupCarousel } from "../assets/shared/carousel.js";
@@ -49,7 +53,7 @@ const clone = () => JSON.parse(JSON.stringify(original));
 test("the published starter settings are valid", () => {
   assert.equal(validateConfig(original), original);
   assert.equal(original.demo, true);
-  assert.equal(original.business.phone, "");
+  assert.ok(original.business.name.trim().length > 0);
 });
 
 test("carousel reverses at both ends instead of jumping", () => {
@@ -659,6 +663,56 @@ test("setupCarousel uses 3.5s default interval, ignores viewport hover, and resu
     globalThis.clearTimeout = prevClearTimeout;
   }
 });
+
+test("package itinerary, reporting point, notes, and exclusions validate cleanly", () => {
+  // Starter site-config includes the 3-day Papikondalu-Maredumilli-Lambasingi itinerary
+  const threeDay = original.packages.find(p => p.id === "papikondalu-lambasingi-3day");
+  assert.ok(threeDay);
+  assert.equal(threeDay.itinerary.length, 3);
+  assert.ok(threeDay.reportingPoint.length > 0);
+  assert.ok(threeDay.exclusions.length > 0);
+
+  // Removing all optional detail fields stays valid
+  const minimal = clone();
+  delete minimal.packages[0].reportingPoint;
+  delete minimal.packages[0].importantNotes;
+  delete minimal.packages[0].exclusions;
+  delete minimal.packages[0].itinerary;
+  assert.equal(validateConfig(minimal), minimal);
+
+  // Reject invalid exclusions and itinerary structures
+  const invalidCases = [
+    c => { c.packages[0].exclusions = Array.from({ length: MAX_EXCLUSIONS + 1 }, (_, i) => `Excl ${i}`); },
+    c => { c.packages[0].exclusions = ["  "]; },
+    c => { c.packages[0].itinerary = Array.from({ length: MAX_ITINERARY_DAYS + 1 }, (_, i) => ({ title: `Day ${i + 1}`, facilities: "Lunch" })); },
+    c => { c.packages[0].itinerary = [{ title: "  ", stops: [{ detail: "Board boat" }] }]; },
+    c => { c.packages[0].itinerary = [{ title: "Empty Day", facilities: "", stops: [] }]; },
+    c => { c.packages[0].itinerary = [{ title: "Day 1", stops: [{ time: "9 AM", detail: " " }] }]; },
+    c => {
+      c.packages[0].itinerary = [{
+        title: "Too many stops",
+        stops: Array.from({ length: MAX_STOPS_PER_DAY + 1 }, (_, i) => ({ detail: `Stop ${i}` }))
+      }];
+    }
+  ];
+  for (const mutate of invalidCases) {
+    const bad = clone();
+    mutate(bad);
+    assert.throws(() => validateConfig(bad));
+  }
+});
+
+test("parsePackageHash extracts deep-linked package IDs cleanly", () => {
+  assert.equal(parsePackageHash("#package=papikondalu-lambasingi-3day"), "papikondalu-lambasingi-3day");
+  assert.equal(parsePackageHash("#package=trip_2"), "trip_2");
+  assert.equal(parsePackageHash("#package=trip%20one"), "");
+  assert.equal(parsePackageHash("#package=../evil"), "");
+  assert.equal(parsePackageHash("#packages"), "");
+  assert.equal(parsePackageHash("#package="), "");
+  assert.equal(parsePackageHash(""), "");
+  assert.equal(parsePackageHash(null), "");
+});
+
 
 
 

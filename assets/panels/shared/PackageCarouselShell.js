@@ -3,7 +3,8 @@ import {
   filterPackagesByCategories,
   formatPackageType,
   formatPersonsLabel,
-  packageCoverSrc
+  packageCoverSrc,
+  parsePackageHash
 } from "../../shared/shared.js";
 import { setupCarousel } from "../../shared/carousel.js";
 import { FilterPopover } from "./FilterPopover.js";
@@ -32,15 +33,19 @@ export const PackageCarouselShell = {
     const pauseRef = ref(null);
     const nextRef = ref(null);
     const dialogRef = ref(null);
+    const dialogScrollRef = ref(null);
 
     const activeIndex = ref(0);
     const selectedCategories = ref([]);
     const categoryMenuOpen = ref(false);
     const dialogItem = ref(null);
+    const activeDayTab = ref(0);
+    const linkCopied = ref(false);
     const canScrollPillsLeft = ref(false);
     const canScrollPillsRight = ref(false);
     let carousel = null;
     let resizeObserver = null;
+    let copyTimer = null;
 
     const updatePillsOverflow = () => {
       const el = pillsRef.value;
@@ -69,7 +74,27 @@ export const PackageCarouselShell = {
         const capacityLabel = item.persons ? formatPersonsLabel(item.persons) : "";
         const pricing = Array.isArray(item.pricing) ? item.pricing : [];
         const highlights = Array.isArray(item.highlights) ? item.highlights : [];
-        const hasDetails = Boolean(item.summary || item.timing || pricing.length || highlights.length || capacityLabel);
+        const exclusions = Array.isArray(item.exclusions) ? item.exclusions.filter(Boolean) : [];
+        const itinerary = Array.isArray(item.itinerary)
+          ? item.itinerary.map((day, idx) => ({
+            index: idx,
+            dayNumber: idx + 1,
+            title: String(day?.title || `Day ${idx + 1}`).trim(),
+            facilities: String(day?.facilities || "").trim(),
+            stops: Array.isArray(day?.stops)
+              ? day.stops
+                .map(s => ({ time: String(s?.time || "").trim(), detail: String(s?.detail || "").trim() }))
+                .filter(s => s.detail)
+              : []
+          })).filter(day => day.stops.length || day.facilities)
+          : [];
+        const totalStops = itinerary.reduce((sum, day) => sum + day.stops.length, 0);
+        const reportingPoint = String(item.reportingPoint || "").trim();
+        const importantNotes = String(item.importantNotes || "").trim();
+        const hasDetails = Boolean(
+          item.summary || item.timing || pricing.length || highlights.length ||
+          exclusions.length || itinerary.length || reportingPoint || importantNotes || capacityLabel
+        );
         return {
           item,
           photo,
@@ -80,11 +105,24 @@ export const PackageCarouselShell = {
           metaText: [categoryLabel, capacityLabel].filter(Boolean).join(" · "),
           pricing,
           highlights,
+          exclusions,
+          itinerary,
+          totalStops,
+          reportingPoint,
+          importantNotes,
           cardHighlights: highlights.slice(0, CARD_HIGHLIGHT_LIMIT),
           hasDetails
         };
       })
     );
+
+    const visibleItineraryDays = computed(() => {
+      const days = dialogItem.value?.itinerary || [];
+      if (!days.length) return [];
+      if (days.length === 1 || activeDayTab.value === "all") return days;
+      const idx = Number(activeDayTab.value);
+      return days[idx] ? [days[idx]] : [days[0]];
+    });
 
     const categoryOptions = computed(() => {
       const counts = new Map();
@@ -164,10 +202,24 @@ export const PackageCarouselShell = {
 
     const goTo = idx => carousel?.goTo(idx);
 
-    const openDetails = entry => {
+    const setPackageHash = packageId => {
+      if (typeof window === "undefined" || !window.history?.replaceState) return;
+      const targetHash = packageId ? `#package=${packageId}` : `#${props.section.id}`;
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(null, "", targetHash);
+      }
+    };
+
+    const openDetails = (entry, { updateHash = true } = {}) => {
       dialogItem.value = entry;
+      activeDayTab.value = 0;
+      linkCopied.value = false;
       const dlg = dialogRef.value;
       if (dlg && !dlg.open) dlg.showModal();
+      nextTick(() => {
+        if (dialogScrollRef.value) dialogScrollRef.value.scrollTop = 0;
+      });
+      if (updateHash && entry?.item?.id) setPackageHash(entry.item.id);
     };
 
     const closeDetails = () => {
@@ -175,9 +227,58 @@ export const PackageCarouselShell = {
       if (dlg?.open) dlg.close();
     };
 
+    const onDialogClose = () => {
+      if (typeof window !== "undefined" && parsePackageHash(window.location.hash)) {
+        setPackageHash("");
+      }
+      carousel?.refresh();
+    };
+
     const handleDialogBackdrop = event => {
       if (event.target === dialogRef.value) closeDetails();
     };
+
+    const selectDayTab = tab => {
+      activeDayTab.value = tab;
+    };
+
+    const copyPackageLink = async () => {
+      const id = dialogItem.value?.item?.id;
+      if (!id || typeof window === "undefined") return;
+      const shareUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#package=${id}`;
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+      } catch {
+        setPackageHash(id);
+      }
+      linkCopied.value = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { linkCopied.value = false; }, 2000);
+    };
+
+    const syncFromHash = ({ scrollToSection = false } = {}) => {
+      if (typeof window === "undefined") return;
+      const pkgId = parsePackageHash(window.location.hash);
+      if (!pkgId) return;
+      const match = allPackages.value.find(entry => entry.item.id === pkgId);
+      if (!match) return;
+      const visibleIdx = visiblePackages.value.findIndex(entry => entry.item.id === pkgId);
+      if (visibleIdx >= 0) {
+        goTo(visibleIdx);
+      } else if (selectedCategories.value.length) {
+        selectedCategories.value = [];
+        nextTick(() => {
+          const idx = visiblePackages.value.findIndex(entry => entry.item.id === pkgId);
+          if (idx >= 0) goTo(idx);
+        });
+      }
+      if (scrollToSection && viewportRef.value) {
+        viewportRef.value.scrollIntoView({ behavior: "auto", block: "start" });
+      }
+      openDetails(match, { updateHash: false });
+    };
+
+    const onHashChange = () => syncFromHash({ scrollToSection: false });
 
     const handleBook = item => {
       props.onBookPackage?.(item);
@@ -199,12 +300,18 @@ export const PackageCarouselShell = {
         resizeObserver.observe(pillsRef.value);
       }
       window.addEventListener("resize", updatePillsOverflow, { passive: true });
-      requestAnimationFrame(updatePillsOverflow);
+      window.addEventListener("hashchange", onHashChange);
+      requestAnimationFrame(() => {
+        updatePillsOverflow();
+        syncFromHash({ scrollToSection: true });
+      });
     });
     onBeforeUnmount(() => {
       carousel?.destroy();
       resizeObserver?.disconnect();
+      clearTimeout(copyTimer);
       window.removeEventListener("resize", updatePillsOverflow);
+      window.removeEventListener("hashchange", onHashChange);
     });
 
     return {
@@ -216,6 +323,7 @@ export const PackageCarouselShell = {
       pauseRef,
       nextRef,
       dialogRef,
+      dialogScrollRef,
       allPackages,
       categoryOptions,
       hasMultipleCategories,
@@ -223,6 +331,9 @@ export const PackageCarouselShell = {
       visiblePackages,
       activeIndex,
       dialogItem,
+      activeDayTab,
+      visibleItineraryDays,
+      linkCopied,
       canScrollPillsLeft,
       canScrollPillsRight,
       goTo,
@@ -232,7 +343,10 @@ export const PackageCarouselShell = {
       handleCategoryMenuChange,
       openDetails,
       closeDetails,
+      onDialogClose,
       handleDialogBackdrop,
+      selectDayTab,
+      copyPackageLink,
       handleBook,
       refreshCarousel: () => carousel?.refresh()
     };
@@ -356,10 +470,16 @@ export const PackageCarouselShell = {
                 <div class="package-header">
                   <h3 class="package-name">{{ entry.item.name }}</h3>
                   <slot name="meta" v-bind="entry">
-                    <p v-if="entry.item.timing" class="package-timing">
-                      <svg aria-hidden="true"><use href="assets/shared/icons.svg#clock"></use></svg>
-                      <span>{{ entry.item.timing }}</span>
-                    </p>
+                    <div v-if="entry.item.timing || entry.itinerary.length" class="package-meta-row">
+                      <p v-if="entry.item.timing" class="package-timing">
+                        <svg aria-hidden="true"><use href="assets/shared/icons.svg#clock"></use></svg>
+                        <span>{{ entry.item.timing }}</span>
+                      </p>
+                      <span v-if="entry.itinerary.length" class="package-itinerary-chip">
+                        <svg aria-hidden="true"><use href="assets/shared/icons.svg#calendar"></use></svg>
+                        <span>{{ entry.itinerary.length === 1 ? 'Day schedule' : entry.itinerary.length + '-day itinerary' }}</span>
+                      </span>
+                    </div>
                   </slot>
                 </div>
 
@@ -382,7 +502,7 @@ export const PackageCarouselShell = {
                     {{ ctaLabel }} <svg aria-hidden="true"><use href="assets/shared/icons.svg#arrow-up"></use></svg>
                   </a>
                   <button type="button" class="button button-outline package-more" @click="openDetails(entry)">
-                    Full details
+                    {{ entry.itinerary.length ? 'Itinerary & details' : 'Full details' }}
                   </button>
                   <a class="button button-outline package-contact-btn" :href="anchors.contact">
                     {{ labels.navContact || 'Contact us' }}
@@ -414,36 +534,162 @@ export const PackageCarouselShell = {
         class="package-dialog"
         :aria-labelledby="section.id + '-dialog-title'"
         @click="handleDialogBackdrop"
-        @close="refreshCarousel"
+        @close="onDialogClose"
       >
         <template v-if="dialogItem">
-          <div class="dialog-heading">
-            <div>
+          <div class="package-dialog-header">
+            <div class="package-dialog-title-wrap">
               <slot name="dialog-badge" v-bind="dialogItem">
                 <span class="package-dialog-badge">{{ dialogItem.item.duration }} · {{ dialogItem.metaText }}</span>
               </slot>
               <h3 :id="section.id + '-dialog-title'">{{ dialogItem.item.name }}</h3>
             </div>
-            <button type="button" class="button button-outline button-small" autofocus @click="closeDetails">Close</button>
+            <div class="package-dialog-header-actions">
+              <button
+                type="button"
+                class="button button-outline button-small package-share-btn"
+                :aria-label="linkCopied ? 'Package link copied' : 'Copy shareable link to this package'"
+                @click="copyPackageLink"
+              >
+                <svg aria-hidden="true"><use :href="linkCopied ? 'assets/shared/icons.svg#check' : 'assets/shared/icons.svg#link'"></use></svg>
+                <span>{{ linkCopied ? 'Copied' : 'Share' }}</span>
+              </button>
+              <button type="button" class="button button-outline button-small" autofocus @click="closeDetails">Close</button>
+            </div>
           </div>
 
-          <div class="package-dialog-body">
-            <p v-if="dialogItem.item.timing" class="package-timing">
-              <svg aria-hidden="true"><use href="assets/shared/icons.svg#clock"></use></svg>
-              <span>{{ dialogItem.item.timing }}</span>
-            </p>
-            <p v-if="dialogItem.item.summary" class="package-dialog-summary">{{ dialogItem.item.summary }}</p>
+          <div ref="dialogScrollRef" class="package-dialog-body">
+            <div class="package-dialog-hero">
+              <div class="package-dialog-cover">
+                <img
+                  :src="dialogItem.coverSrc"
+                  :alt="dialogItem.photo ? dialogItem.photo.alt : dialogItem.item.name"
+                  width="640"
+                  height="420"
+                >
+              </div>
+              <div class="package-dialog-intro">
+                <p v-if="dialogItem.item.timing" class="package-timing">
+                  <svg aria-hidden="true"><use href="assets/shared/icons.svg#clock"></use></svg>
+                  <span>{{ dialogItem.item.timing }}</span>
+                </p>
+                <p v-if="dialogItem.item.summary" class="package-dialog-summary">{{ dialogItem.item.summary }}</p>
+                <div v-if="dialogItem.reportingPoint" class="package-callout is-reporting">
+                  <span class="package-callout-icon" aria-hidden="true">
+                    <svg><use href="assets/shared/icons.svg#pin"></use></svg>
+                  </span>
+                  <div>
+                    <p class="eyebrow">REPORTING &amp; PICKUP</p>
+                    <p class="package-callout-text">{{ dialogItem.reportingPoint }}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="dialogItem.importantNotes" class="package-callout is-note">
+              <span class="package-callout-icon" aria-hidden="true">
+                <svg><use href="assets/shared/icons.svg#info"></use></svg>
+              </span>
+              <div>
+                <p class="eyebrow">IMPORTANT NOTES</p>
+                <p class="package-callout-text" data-label-multiline="true">{{ dialogItem.importantNotes }}</p>
+              </div>
+            </div>
 
             <slot name="dialog-pricing" v-bind="dialogItem"></slot>
 
-            <div v-if="dialogItem.highlights.length" class="package-dialog-highlights">
-              <p class="eyebrow"><slot name="dialog-highlights-label">KEY HIGHLIGHTS</slot></p>
-              <ul class="package-highlights-list">
-                <li v-for="(text, hIdx) in dialogItem.highlights" :key="hIdx">
-                  <span class="highlight-icon"><svg aria-hidden="true"><use href="assets/shared/icons.svg#check"></use></svg></span>
-                  <span class="highlight-text">{{ text }}</span>
-                </li>
-              </ul>
+            <section v-if="dialogItem.itinerary.length" class="package-itinerary" aria-label="Tour itinerary">
+              <div class="package-itinerary-head">
+                <div>
+                  <p class="eyebrow">TOUR ITINERARY</p>
+                  <p class="package-itinerary-meta">
+                    {{ dialogItem.itinerary.length === 1 ? '1 day' : dialogItem.itinerary.length + ' days' }}
+                    <template v-if="dialogItem.totalStops"> · {{ dialogItem.totalStops }} {{ dialogItem.totalStops === 1 ? 'stop' : 'stops' }}</template>
+                  </p>
+                </div>
+                <div
+                  v-if="dialogItem.itinerary.length > 1"
+                  class="itinerary-tabs"
+                  role="tablist"
+                  aria-label="Choose itinerary day"
+                >
+                  <button
+                    v-for="day in dialogItem.itinerary"
+                    :key="day.index"
+                    type="button"
+                    role="tab"
+                    class="itinerary-tab"
+                    :class="{ 'is-active': activeDayTab === day.index }"
+                    :aria-selected="String(activeDayTab === day.index)"
+                    @click="selectDayTab(day.index)"
+                  >Day {{ day.dayNumber }}</button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="itinerary-tab"
+                    :class="{ 'is-active': activeDayTab === 'all' }"
+                    :aria-selected="String(activeDayTab === 'all')"
+                    @click="selectDayTab('all')"
+                  >All days</button>
+                </div>
+              </div>
+
+              <div class="itinerary-days" role="tabpanel">
+                <article
+                  v-for="day in visibleItineraryDays"
+                  :key="day.index"
+                  class="itinerary-day-card"
+                >
+                  <div class="itinerary-day-header">
+                    <span class="itinerary-day-badge">Day {{ day.dayNumber }}</span>
+                    <h4 class="itinerary-day-title">{{ day.title }}</h4>
+                  </div>
+
+                  <div v-if="day.facilities" class="itinerary-facilities">
+                    <svg aria-hidden="true"><use href="assets/shared/icons.svg#sparkles"></use></svg>
+                    <span><strong>Meals &amp; Facilities:</strong> {{ day.facilities }}</span>
+                  </div>
+
+                  <ol v-if="day.stops.length" class="itinerary-timeline">
+                    <li
+                      v-for="(stop, sIdx) in day.stops"
+                      :key="sIdx"
+                      class="itinerary-stop"
+                      :class="{ 'has-time': Boolean(stop.time) }"
+                    >
+                      <span class="itinerary-dot" aria-hidden="true"></span>
+                      <span v-if="stop.time" class="itinerary-time">{{ stop.time }}</span>
+                      <p class="itinerary-detail">{{ stop.detail }}</p>
+                    </li>
+                  </ol>
+                </article>
+              </div>
+            </section>
+
+            <div
+              v-if="dialogItem.highlights.length || dialogItem.exclusions.length"
+              class="package-inclusions-grid"
+              :class="{ 'is-two-col': dialogItem.highlights.length && dialogItem.exclusions.length }"
+            >
+              <div v-if="dialogItem.highlights.length" class="package-dialog-highlights package-list-card">
+                <p class="eyebrow"><slot name="dialog-highlights-label">INCLUDED &amp; HIGHLIGHTS</slot></p>
+                <ul class="package-highlights-list">
+                  <li v-for="(text, hIdx) in dialogItem.highlights" :key="hIdx">
+                    <span class="highlight-icon"><svg aria-hidden="true"><use href="assets/shared/icons.svg#check"></use></svg></span>
+                    <span class="highlight-text">{{ text }}</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div v-if="dialogItem.exclusions.length" class="package-dialog-exclusions package-list-card">
+                <p class="eyebrow">NOT INCLUDED</p>
+                <ul class="package-highlights-list">
+                  <li v-for="(text, eIdx) in dialogItem.exclusions" :key="eIdx">
+                    <span class="exclusion-icon"><svg aria-hidden="true"><use href="assets/shared/icons.svg#x"></use></svg></span>
+                    <span class="highlight-text">{{ text }}</span>
+                  </li>
+                </ul>
+              </div>
             </div>
           </div>
 

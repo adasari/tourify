@@ -1057,6 +1057,12 @@
         <label>Short summary <span class="label-optional">(optional)</span>
           <textarea v-model="pkgForm.summary" rows="2" maxlength="240" placeholder="One or two inviting sentences describing this trip."></textarea>
         </label>
+        <label>Reporting &amp; pickup point <span class="label-optional">(optional)</span>
+          <input id="pkg-reporting-point" v-model="pkgForm.reportingPoint" type="text" maxlength="260" placeholder="e.g., Report at Rajahmundry office by 7:30 AM (Railway Station / Bus Stand pickup available)">
+        </label>
+        <label>Important notes <span class="label-optional">(optional)</span>
+          <textarea id="pkg-important-notes" v-model="pkgForm.importantNotes" rows="2" maxlength="600" placeholder="e.g., Carry valid government photo ID. Room sharing / cottage allocation and booking notes."></textarea>
+        </label>
 
         <div class="pkg-section">
           <div class="pkg-section-head">
@@ -1119,6 +1125,57 @@
               <button class="button btn-xs btn-danger" type="button" aria-label="Remove inclusion" @click="pkgForm.highlights.splice(i, 1)">Remove</button>
             </div>
           </div>
+        </div>
+
+        <div class="pkg-section">
+          <div class="pkg-section-head">
+            <p class="eyebrow">NOT INCLUDED / EXCLUSIONS <span class="label-optional">(optional)</span></p>
+            <button class="button button-outline button-small" id="add-exclusion-row" type="button" @click="addExclusionRow">+ Add exclusion</button>
+          </div>
+          <div class="inclusion-rows" id="exclusion-rows" v-if="pkgForm.exclusions.length">
+            <div class="inclusion-row" v-for="(_, i) in pkgForm.exclusions" :key="i">
+              <input v-model="pkgForm.exclusions[i]" type="text" placeholder="e.g., Personal expenses, entry tickets, or extra transport" maxlength="160">
+              <button class="button btn-xs btn-danger" type="button" aria-label="Remove exclusion" @click="pkgForm.exclusions.splice(i, 1)">Remove</button>
+            </div>
+          </div>
+          <p class="section-panel-hint" v-else>Leave empty to hide the "Not included" box on the public site.</p>
+        </div>
+
+        <div class="pkg-section">
+          <div class="pkg-section-head">
+            <p class="eyebrow">DAY-BY-DAY ITINERARY <span class="label-optional">(optional — up to 14 days)</span></p>
+            <button class="button button-outline button-small" id="add-itinerary-day" type="button" @click="addItineraryDay">+ Add day</button>
+          </div>
+          <div class="itinerary-editor-days" id="itinerary-editor-days" v-if="pkgForm.itinerary.length">
+            <div class="itinerary-editor-day" v-for="(day, dIdx) in pkgForm.itinerary" :key="dIdx">
+              <div class="itinerary-editor-day-head">
+                <span class="section-order-badge">Day {{ dIdx + 1 }}</span>
+                <input
+                  v-model="day.title"
+                  type="text"
+                  maxlength="120"
+                  :placeholder="'Day ' + (dIdx + 1) + ' title (e.g., Rajahmundry to Papikondalu & Maredumilli)'"
+                >
+                <div class="section-order-arrows">
+                  <button class="button button-outline btn-xs" type="button" :disabled="dIdx === 0" aria-label="Move day up" @click="moveItineraryDay(dIdx, -1)">↑</button>
+                  <button class="button button-outline btn-xs" type="button" :disabled="dIdx === pkgForm.itinerary.length - 1" aria-label="Move day down" @click="moveItineraryDay(dIdx, 1)">↓</button>
+                  <button class="button btn-xs btn-danger" type="button" aria-label="Remove day" @click="removeItineraryDay(dIdx)">Remove</button>
+                </div>
+              </div>
+              <label class="itinerary-facilities-field">Meals &amp; stay facilities <span class="label-optional">(optional)</span>
+                <input v-model="day.facilities" type="text" maxlength="300" placeholder="e.g., Breakfast, veg lunch, evening snacks, dinner &amp; riverside cottage stay">
+              </label>
+              <div class="itinerary-stops-editor">
+                <div class="itinerary-stop-row" v-for="(stop, sIdx) in day.stops" :key="sIdx">
+                  <input v-model="stop.time" type="text" maxlength="45" placeholder="Time (e.g., 7:30 AM)">
+                  <input v-model="stop.detail" type="text" maxlength="320" placeholder="Activity or stop detail">
+                  <button class="button btn-xs btn-danger" type="button" aria-label="Remove stop" @click="removeItineraryStop(dIdx, sIdx)">×</button>
+                </div>
+                <button class="button button-outline btn-xs" type="button" @click="addItineraryStop(dIdx)">+ Add stop</button>
+              </div>
+            </div>
+          </div>
+          <p class="section-panel-hint" v-else>Add Day 1, Day 2, Day 3 schedules to display tabbed day-by-day timelines inside Full Details.</p>
         </div>
 
         <div id="package-form-error" class="admin-alert is-error" role="alert" v-if="pkgFormError">{{ pkgFormError }}</div>

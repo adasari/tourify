@@ -12,8 +12,11 @@ import {
   formatTime24To12,
   LOGO_ICONS,
   MAX_BOOKING_GUESTS_CEILING,
+  MAX_EXCLUSIONS,
   MAX_HIGHLIGHTS,
+  MAX_ITINERARY_DAYS,
   MAX_PRICING_TIERS,
+  MAX_STOPS_PER_DAY,
   PACKAGE_TYPES,
   packageCoverSrc,
   parsePackageTiming,
@@ -115,9 +118,12 @@ function normalizeSectionForEditor(sec) {
 function emptyPackageForm(defaultPhotoId = "", defaultType = "sightseeing") {
   return {
     id: "", packageType: defaultType, persons: 1, name: "", duration: "",
-    timing: "", summary: "", imageId: defaultPhotoId, imageUrl: "", active: true,
+    timing: "", summary: "", reportingPoint: "", importantNotes: "",
+    imageId: defaultPhotoId, imageUrl: "", active: true,
     pricing: [{ label: "Standard", price: "" }],
-    highlights: [""]
+    highlights: [""],
+    exclusions: [],
+    itinerary: []
   };
 }
 
@@ -524,11 +530,23 @@ createApp({
           duration: pkg.duration || "",
           timing: pkg.timing || "",
           summary: pkg.summary || "",
+          reportingPoint: pkg.reportingPoint || "",
+          importantNotes: pkg.importantNotes || "",
           imageId: pkg.imageId || this.photos[0]?.id || "",
           imageUrl: pkg.imageUrl || "",
           active: pkg.active !== false,
           pricing: pkg.pricing?.length ? pkg.pricing.map(t => ({ ...t })) : [{ label: "Standard", price: "" }],
-          highlights: pkg.highlights?.length ? [...pkg.highlights] : [""]
+          highlights: pkg.highlights?.length ? [...pkg.highlights] : [""],
+          exclusions: Array.isArray(pkg.exclusions) ? [...pkg.exclusions] : [],
+          itinerary: Array.isArray(pkg.itinerary)
+            ? pkg.itinerary.map(day => ({
+              title: day.title || "",
+              facilities: day.facilities || "",
+              stops: Array.isArray(day.stops) && day.stops.length
+                ? day.stops.map(s => ({ time: s.time || "", detail: s.detail || "" }))
+                : [{ time: "", detail: "" }]
+            }))
+            : []
         };
       } else {
         this.pkgForm = emptyPackageForm(this.photos[0]?.id || "", defaultType);
@@ -552,6 +570,54 @@ createApp({
         return;
       }
       this.pkgForm.highlights.push("");
+    },
+
+    addExclusionRow() {
+      if (this.pkgForm.exclusions.length >= MAX_EXCLUSIONS) {
+        this.showToast(`Up to ${MAX_EXCLUSIONS} exclusions per package.`, true);
+        return;
+      }
+      this.pkgForm.exclusions.push("");
+    },
+
+    addItineraryDay() {
+      if (this.pkgForm.itinerary.length >= MAX_ITINERARY_DAYS) {
+        this.showToast(`Up to ${MAX_ITINERARY_DAYS} itinerary days per package.`, true);
+        return;
+      }
+      const nextNum = this.pkgForm.itinerary.length + 1;
+      this.pkgForm.itinerary.push({
+        title: `Day ${nextNum}`,
+        facilities: "",
+        stops: [{ time: "", detail: "" }]
+      });
+    },
+
+    removeItineraryDay(idx) {
+      this.pkgForm.itinerary.splice(idx, 1);
+    },
+
+    moveItineraryDay(idx, delta) {
+      const target = idx + delta;
+      if (target < 0 || target >= this.pkgForm.itinerary.length) return;
+      const list = this.pkgForm.itinerary;
+      [list[idx], list[target]] = [list[target], list[idx]];
+    },
+
+    addItineraryStop(dayIdx) {
+      const day = this.pkgForm.itinerary[dayIdx];
+      if (!day) return;
+      if (day.stops.length >= MAX_STOPS_PER_DAY) {
+        this.showToast(`Up to ${MAX_STOPS_PER_DAY} stops per day.`, true);
+        return;
+      }
+      day.stops.push({ time: "", detail: "" });
+    },
+
+    removeItineraryStop(dayIdx, stopIdx) {
+      const day = this.pkgForm.itinerary[dayIdx];
+      if (!day) return;
+      day.stops.splice(stopIdx, 1);
     },
 
     selectPackagePhoto(photoId) {
@@ -605,12 +671,24 @@ createApp({
         duration: f.duration.trim(),
         timing: f.timing.trim(),
         summary: f.summary.trim(),
+        reportingPoint: f.reportingPoint.trim(),
+        importantNotes: f.importantNotes.trim(),
         imageId: f.imageId,
         imageUrl: f.imageUrl.trim(),
         pricing: f.pricing
           .map(t => ({ label: t.label.trim(), price: t.price.trim() }))
           .filter(t => t.label || t.price),
         highlights: f.highlights.map(h => h.trim()).filter(Boolean),
+        exclusions: f.exclusions.map(ex => ex.trim()).filter(Boolean),
+        itinerary: f.itinerary
+          .map(day => ({
+            title: String(day.title || "").trim(),
+            facilities: String(day.facilities || "").trim(),
+            stops: (Array.isArray(day.stops) ? day.stops : [])
+              .map(s => ({ time: String(s.time || "").trim(), detail: String(s.detail || "").trim() }))
+              .filter(s => s.time || s.detail)
+          }))
+          .filter(day => day.title || day.facilities || day.stops.length),
         active: Boolean(f.active)
       };
       const isEdit = Boolean(f.id);
@@ -637,10 +715,14 @@ createApp({
           duration: pkg.duration || "",
           timing: pkg.timing || "",
           summary: pkg.summary || "",
+          reportingPoint: pkg.reportingPoint || "",
+          importantNotes: pkg.importantNotes || "",
           imageId: pkg.imageId || "",
           imageUrl: pkg.imageUrl || "",
           pricing: Array.isArray(pkg.pricing) ? pkg.pricing : [],
           highlights: Array.isArray(pkg.highlights) ? pkg.highlights : [],
+          exclusions: Array.isArray(pkg.exclusions) ? pkg.exclusions : [],
+          itinerary: Array.isArray(pkg.itinerary) ? pkg.itinerary : [],
           active: nextActive
         };
         await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, jsonRequest("PUT", payload));

@@ -241,7 +241,7 @@
 
 /* Modals */
 .admin-modal { width: min(640px, calc(100% - 28px)); max-height: calc(100svh - 32px); overflow: auto; padding: 24px 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); }
-.admin-modal-wide { width: min(760px, calc(100% - 28px)); }
+.admin-modal-wide { width: min(820px, calc(100% - 28px)); }
 .admin-modal::backdrop { background: var(--backdrop-scrim); backdrop-filter: blur(4px); }
 .modal-ref { display: inline-block; font-family: var(--font-mono); font-size: var(--text-2xs); font-weight: 700; color: var(--green); margin-bottom: 4px; }
 .modal-privacy-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: var(--surface-tint); border: 1px solid var(--border-soft); font-size: var(--text-xs); color: var(--green-dark); }
@@ -297,6 +297,15 @@
 .pricing-tier-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
 .inclusion-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .pricing-tier-row input, .inclusion-row input { margin-top: 0; }
+.itinerary-editor-days { display: flex; flex-direction: column; gap: 12px; }
+.itinerary-editor-day { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-soft); }
+.itinerary-editor-day-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.itinerary-editor-day-head input { margin-top: 0; height: 38px; padding: 6px 10px; font-size: var(--text-xs); }
+.itinerary-facilities-field { margin-bottom: 0; font-size: var(--text-xs); }
+.itinerary-facilities-field input { margin-top: 4px; height: 38px; padding: 6px 10px; font-size: var(--text-xs); }
+.itinerary-stops-editor { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.itinerary-stop-row { width: 100%; display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.itinerary-stop-row input { margin-top: 0; height: 38px; padding: 6px 10px; font-size: var(--text-xs); }
 
 @media (max-width: 1100px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -327,6 +336,9 @@
   .section-add-controls { width: 100%; }
   .section-add-controls select { flex: 1 1 180px; width: 100%; }
   .category-row { grid-template-columns: 1fr 1fr auto; }
+  .itinerary-editor-day-head { grid-template-columns: 1fr; }
+  .itinerary-stop-row { grid-template-columns: 1fr auto; }
+  .itinerary-stop-row input:first-child { grid-column: 1 / -1; }
   .search-field input { width: 100%; }
   .toolbar-right { width: 100%; margin-left: 0; }
   .photo-upload-controls { width: 100%; }

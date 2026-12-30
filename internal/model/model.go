@@ -12,12 +12,15 @@ import (
 )
 
 const (
-	MaxPhotos       = 24
-	MaxPackages     = 12
-	MaxTestimonials = 50
-	MaxPricingTiers = 6
-	MaxHighlights   = 10
-	MaxUploadBytes  = 12 * 1024 * 1024
+	MaxPhotos        = 24
+	MaxPackages      = 12
+	MaxTestimonials  = 50
+	MaxPricingTiers  = 6
+	MaxHighlights    = 10
+	MaxExclusions    = 12
+	MaxItineraryDays = 14
+	MaxStopsPerDay   = 24
+	MaxUploadBytes   = 12 * 1024 * 1024
 )
 
 var (
@@ -280,20 +283,35 @@ type PriceTier struct {
 	Price string `json:"price"`
 }
 
+type ItineraryStop struct {
+	Time   string `json:"time,omitempty"`
+	Detail string `json:"detail"`
+}
+
+type ItineraryDay struct {
+	Title      string          `json:"title"`
+	Facilities string          `json:"facilities,omitempty"`
+	Stops      []ItineraryStop `json:"stops"`
+}
+
 type Package struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	PackageType string      `json:"packageType"`
-	Persons     int         `json:"persons"`
-	Duration    string      `json:"duration"`
-	Timing      string      `json:"timing"`
-	Summary     string      `json:"summary"`
-	Pricing     []PriceTier `json:"pricing"`
-	Highlights  []string    `json:"highlights"`
-	ImageID     string      `json:"imageId"`
-	ImageURL    string      `json:"imageUrl,omitempty"`
-	Active      bool        `json:"active"`
-	SortOrder   int         `json:"sortOrder,omitempty"`
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	PackageType    string         `json:"packageType"`
+	Persons        int            `json:"persons"`
+	Duration       string         `json:"duration"`
+	Timing         string         `json:"timing"`
+	Summary        string         `json:"summary"`
+	ReportingPoint string         `json:"reportingPoint,omitempty"`
+	ImportantNotes string         `json:"importantNotes,omitempty"`
+	Pricing        []PriceTier    `json:"pricing"`
+	Highlights     []string       `json:"highlights"`
+	Exclusions     []string       `json:"exclusions,omitempty"`
+	Itinerary      []ItineraryDay `json:"itinerary,omitempty"`
+	ImageID        string         `json:"imageId"`
+	ImageURL       string         `json:"imageUrl,omitempty"`
+	Active         bool           `json:"active"`
+	SortOrder      int            `json:"sortOrder,omitempty"`
 }
 
 type SiteConfig struct {
@@ -817,6 +835,8 @@ func ValidatePackageWithFeatures(pkg *Package, photoIDs map[string]bool, feature
 	pkg.Duration = strings.TrimSpace(pkg.Duration)
 	pkg.Timing = strings.TrimSpace(pkg.Timing)
 	pkg.Summary = strings.TrimSpace(pkg.Summary)
+	pkg.ReportingPoint = strings.TrimSpace(pkg.ReportingPoint)
+	pkg.ImportantNotes = strings.TrimSpace(pkg.ImportantNotes)
 	pkg.ImageID = strings.TrimSpace(pkg.ImageID)
 	pkg.ImageURL = strings.TrimSpace(pkg.ImageURL)
 
@@ -842,6 +862,12 @@ func ValidatePackageWithFeatures(pkg *Package, photoIDs map[string]bool, feature
 		return err
 	}
 	if err := requireText(pkg.Summary, "Summary", 240, true); err != nil {
+		return err
+	}
+	if err := requireText(pkg.ReportingPoint, "Reporting point", 260, true); err != nil {
+		return err
+	}
+	if err := requireText(pkg.ImportantNotes, "Important notes", 600, true); err != nil {
 		return err
 	}
 	if err := requireText(pkg.ImageURL, "Image URL", 2000, true); err != nil {
@@ -888,6 +914,67 @@ func ValidatePackageWithFeatures(pkg *Package, photoIDs map[string]bool, feature
 		cleanedHighlights = append(cleanedHighlights, clean)
 	}
 	pkg.Highlights = cleanedHighlights
+
+	if len(pkg.Exclusions) > MaxExclusions {
+		return fmt.Errorf("Add up to %d exclusions.", MaxExclusions)
+	}
+	cleanedExclusions := make([]string, 0, len(pkg.Exclusions))
+	for _, ex := range pkg.Exclusions {
+		clean := strings.TrimSpace(ex)
+		if clean == "" {
+			continue
+		}
+		if err := requireText(clean, "Exclusion", 160, false); err != nil {
+			return err
+		}
+		cleanedExclusions = append(cleanedExclusions, clean)
+	}
+	pkg.Exclusions = cleanedExclusions
+
+	if len(pkg.Itinerary) > MaxItineraryDays {
+		return fmt.Errorf("Add up to %d itinerary days.", MaxItineraryDays)
+	}
+	cleanedItinerary := make([]ItineraryDay, 0, len(pkg.Itinerary))
+	for dayIdx, day := range pkg.Itinerary {
+		title := strings.TrimSpace(day.Title)
+		facilities := strings.TrimSpace(day.Facilities)
+		if len(day.Stops) > MaxStopsPerDay {
+			return fmt.Errorf("Add up to %d stops for Day %d.", MaxStopsPerDay, dayIdx+1)
+		}
+		cleanedStops := make([]ItineraryStop, 0, len(day.Stops))
+		for _, stop := range day.Stops {
+			stopTime := strings.TrimSpace(stop.Time)
+			stopDetail := strings.TrimSpace(stop.Detail)
+			if stopTime == "" && stopDetail == "" {
+				continue
+			}
+			if err := requireText(stopTime, fmt.Sprintf("Day %d stop time", dayIdx+1), 45, true); err != nil {
+				return err
+			}
+			if err := requireText(stopDetail, fmt.Sprintf("Day %d stop detail", dayIdx+1), 320, false); err != nil {
+				return err
+			}
+			cleanedStops = append(cleanedStops, ItineraryStop{Time: stopTime, Detail: stopDetail})
+		}
+		if title == "" && facilities == "" && len(cleanedStops) == 0 {
+			continue
+		}
+		if err := requireText(title, fmt.Sprintf("Day %d title", dayIdx+1), 120, false); err != nil {
+			return err
+		}
+		if err := requireText(facilities, fmt.Sprintf("Day %d facilities", dayIdx+1), 300, true); err != nil {
+			return err
+		}
+		if len(cleanedStops) == 0 && facilities == "" {
+			return fmt.Errorf("Add at least one schedule stop or facility note for Day %d.", dayIdx+1)
+		}
+		cleanedItinerary = append(cleanedItinerary, ItineraryDay{
+			Title:      title,
+			Facilities: facilities,
+			Stops:      cleanedStops,
+		})
+	}
+	pkg.Itinerary = cleanedItinerary
 
 	if photoIDs != nil && !photoIDs[pkg.ImageID] {
 		return fmt.Errorf("Choose an existing photo for %q.", pkg.Name)

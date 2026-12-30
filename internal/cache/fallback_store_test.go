@@ -95,6 +95,10 @@ func TestFallbackOrderCacheThenDBThenDefaultJSONAndInstantRecovery(t *testing.T)
 	cached := NewCachedStore(db, mem, 10*time.Minute)
 
 	jsonPath := filepath.Join("..", "..", "site-config.json")
+	expectedDefault, err := LoadDefaultSiteConfig(jsonPath)
+	if err != nil {
+		t.Fatalf("LoadDefaultSiteConfig: %v", err)
+	}
 	wrapped, err := WrapWithFallback(cached, FallbackConfig{Enabled: true, File: jsonPath})
 	if err != nil {
 		t.Fatalf("WrapWithFallback: %v", err)
@@ -107,7 +111,7 @@ func TestFallbackOrderCacheThenDBThenDefaultJSONAndInstantRecovery(t *testing.T)
 	if err != nil {
 		t.Fatalf("expected JSON fallback on empty cache + DB failure, got err: %v", err)
 	}
-	if cfg.Business.Name != "River & Reed" || len(cfg.Packages) == 0 || len(cfg.Testimonials) == 0 {
+	if cfg.Business.Name != expectedDefault.Business.Name || len(cfg.Packages) == 0 || len(cfg.Testimonials) == 0 {
 		t.Fatalf("unexpected fallback site config: %+v", cfg.Business)
 	}
 	if fb.FallbackHits() != 1 || mem.Stats().Entries != 0 {
@@ -118,7 +122,7 @@ func TestFallbackOrderCacheThenDBThenDefaultJSONAndInstantRecovery(t *testing.T)
 	cfg.Business.Name = "MUTATED"
 	cfg.Packages[0].Highlights[0] = "MUTATED"
 	cfgAgain, _ := wrapped.GetPublicSiteConfig()
-	if cfgAgain.Business.Name != "River & Reed" || cfgAgain.Packages[0].Highlights[0] == "MUTATED" {
+	if cfgAgain.Business.Name != expectedDefault.Business.Name || cfgAgain.Packages[0].Highlights[0] == "MUTATED" {
 		t.Fatalf("caller mutation polluted fallback snapshot")
 	}
 
@@ -148,7 +152,7 @@ func TestFallbackOrderCacheThenDBThenDefaultJSONAndInstantRecovery(t *testing.T)
 	if err != nil {
 		t.Fatalf("expected fallback after cache TTL expiry + DB failure: %v", err)
 	}
-	if expiredCfg.Business.Name != "River & Reed" {
+	if expiredCfg.Business.Name != expectedDefault.Business.Name {
 		t.Fatalf("expected default JSON name after cache expiry, got %q", expiredCfg.Business.Name)
 	}
 
@@ -173,12 +177,16 @@ func TestFallbackDisabledAndNilStoreDegradedMode(t *testing.T) {
 
 	// Degraded startup mode (next == nil): public reads serve default JSON, writes/auth return ErrStoreUnavailable
 	jsonPath := filepath.Join("..", "..", "site-config.json")
+	expectedDefault, err := LoadDefaultSiteConfig(jsonPath)
+	if err != nil {
+		t.Fatalf("LoadDefaultSiteConfig: %v", err)
+	}
 	degraded, err := WrapWithFallback(nil, FallbackConfig{Enabled: true, File: jsonPath})
 	if err != nil {
 		t.Fatalf("WrapWithFallback nil store: %v", err)
 	}
 	cfg, err := degraded.GetPublicSiteConfig()
-	if err != nil || cfg.Business.Name != "River & Reed" {
+	if err != nil || cfg.Business.Name != expectedDefault.Business.Name {
 		t.Fatalf("expected default JSON in degraded mode, got %+v err=%v", cfg, err)
 	}
 	photos, err := degraded.ListPhotos()

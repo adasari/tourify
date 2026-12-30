@@ -4,6 +4,9 @@ export const MAX_TESTIMONIALS = 50;
 export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 export const MAX_PRICING_TIERS = 6;
 export const MAX_HIGHLIGHTS = 10;
+export const MAX_EXCLUSIONS = 12;
+export const MAX_ITINERARY_DAYS = 14;
+export const MAX_STOPS_PER_DAY = 24;
 export const MAX_BOOKING_GUESTS_CEILING = 5000;
 export const VALID_FOLDERS = ["home", "packages", "gallery", "booking", "contact"];
 export const BOOKING_STATUSES = ["pending", "confirmed", "completed", "cancelled"];
@@ -711,6 +714,8 @@ export function validatePackageItem(item, photoIds, features) {
   }
   if (item.summary !== undefined) requireText(item.summary, `Summary for "${item.name}"`, 240, true);
   if (item.timing !== undefined) requireText(item.timing, `Timing for "${item.name}"`, 120, true);
+  if (item.reportingPoint !== undefined) requireText(item.reportingPoint, `Reporting point for "${item.name}"`, 260, true);
+  if (item.importantNotes !== undefined) requireText(item.importantNotes, `Important notes for "${item.name}"`, 600, true);
   if (item.imageUrl !== undefined) {
     requireText(item.imageUrl, `Image URL for "${item.name}"`, 2000, true);
     if (item.imageUrl.trim()) {
@@ -740,8 +745,43 @@ export function validatePackageItem(item, photoIds, features) {
       requireText(highlight, `Highlight for "${item.name}"`, 160);
     }
   }
+  if (item.exclusions !== undefined) {
+    if (!Array.isArray(item.exclusions) || item.exclusions.length > MAX_EXCLUSIONS) {
+      throw new Error(`Add up to ${MAX_EXCLUSIONS} exclusions for "${item.name}".`);
+    }
+    for (const ex of item.exclusions) {
+      requireText(ex, `Exclusion for "${item.name}"`, 160);
+    }
+  }
+  if (item.itinerary !== undefined) {
+    if (!Array.isArray(item.itinerary) || item.itinerary.length > MAX_ITINERARY_DAYS) {
+      throw new Error(`Add up to ${MAX_ITINERARY_DAYS} itinerary days for "${item.name}".`);
+    }
+    item.itinerary.forEach((day, idx) => {
+      if (!day || typeof day !== "object") throw new Error(`Day ${idx + 1} itinerary for "${item.name}" is invalid.`);
+      requireText(day.title, `Day ${idx + 1} title for "${item.name}"`, 120);
+      if (day.facilities !== undefined) requireText(day.facilities, `Day ${idx + 1} facilities for "${item.name}"`, 300, true);
+      const stops = day.stops === undefined ? [] : day.stops;
+      if (!Array.isArray(stops) || stops.length > MAX_STOPS_PER_DAY) {
+        throw new Error(`Add up to ${MAX_STOPS_PER_DAY} stops for Day ${idx + 1} of "${item.name}".`);
+      }
+      for (const stop of stops) {
+        if (!stop || typeof stop !== "object") throw new Error(`Day ${idx + 1} stop for "${item.name}" is invalid.`);
+        if (stop.time !== undefined) requireText(stop.time, `Day ${idx + 1} stop time for "${item.name}"`, 45, true);
+        requireText(stop.detail, `Day ${idx + 1} stop detail for "${item.name}"`, 320);
+      }
+      if (!stops.length && !(day.facilities && day.facilities.trim())) {
+        throw new Error(`Add at least one schedule stop or facility note for Day ${idx + 1} of "${item.name}".`);
+      }
+    });
+  }
   if (photoIds && !photoIds.has(item.imageId)) throw new Error(`Choose an existing photo for "${item.name}".`);
   return item;
+}
+
+export function parsePackageHash(hash) {
+  const match = /^#package=([a-zA-Z0-9_-]{1,80})$/.exec(String(hash || "").trim());
+  return match ? match[1] : "";
 }
 
 export const NO_PHOTO_LABEL = "__none__";

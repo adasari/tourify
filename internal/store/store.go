@@ -145,8 +145,12 @@ CREATE TABLE IF NOT EXISTS packages (
 	duration TEXT NOT NULL,
 	timing TEXT NOT NULL DEFAULT '',
 	summary TEXT NOT NULL DEFAULT '',
+	reporting_point TEXT NOT NULL DEFAULT '',
+	important_notes TEXT NOT NULL DEFAULT '',
 	pricing_json TEXT NOT NULL DEFAULT '[]',
 	highlights_json TEXT NOT NULL DEFAULT '[]',
+	exclusions_json TEXT NOT NULL DEFAULT '[]',
+	itinerary_json TEXT NOT NULL DEFAULT '[]',
 	image_id TEXT NOT NULL REFERENCES photos(id) ON DELETE RESTRICT,
 	image_url TEXT NOT NULL DEFAULT '',
 	active INTEGER NOT NULL DEFAULT 1,
@@ -379,6 +383,10 @@ func (s *Store) ensurePackageColumns() error {
 		{"package_type", "ALTER TABLE packages ADD COLUMN package_type TEXT NOT NULL DEFAULT 'sightseeing'"},
 		{"persons", "ALTER TABLE packages ADD COLUMN persons INTEGER NOT NULL DEFAULT 1"},
 		{"image_url", "ALTER TABLE packages ADD COLUMN image_url TEXT NOT NULL DEFAULT ''"},
+		{"reporting_point", "ALTER TABLE packages ADD COLUMN reporting_point TEXT NOT NULL DEFAULT ''"},
+		{"important_notes", "ALTER TABLE packages ADD COLUMN important_notes TEXT NOT NULL DEFAULT ''"},
+		{"exclusions_json", "ALTER TABLE packages ADD COLUMN exclusions_json TEXT NOT NULL DEFAULT '[]'"},
+		{"itinerary_json", "ALTER TABLE packages ADD COLUMN itinerary_json TEXT NOT NULL DEFAULT '[]'"},
 	}
 	for _, col := range additions {
 		if !existing[col.name] {
@@ -493,6 +501,16 @@ func (s *Store) seedIfEmpty(seedConfigPath string) error {
 	for i, pkg := range seed.Packages {
 		pricingJSON, _ := json.Marshal(pkg.Pricing)
 		highlightsJSON, _ := json.Marshal(pkg.Highlights)
+		exclusions := pkg.Exclusions
+		if exclusions == nil {
+			exclusions = []string{}
+		}
+		exclusionsJSON, _ := json.Marshal(exclusions)
+		itinerary := pkg.Itinerary
+		if itinerary == nil {
+			itinerary = []model.ItineraryDay{}
+		}
+		itineraryJSON, _ := json.Marshal(itinerary)
 		pkgType := pkg.PackageType
 		if pkgType == "" {
 			pkgType = "sightseeing"
@@ -503,10 +521,12 @@ func (s *Store) seedIfEmpty(seedConfigPath string) error {
 		}
 		if _, err := tx.Exec(`
 			INSERT INTO packages
-				(id, name, package_type, persons, duration, timing, summary, pricing_json, highlights_json, image_id, image_url, active, sort_order, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+				(id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
 			pkg.ID, pkg.Name, pkgType, persons, pkg.Duration, pkg.Timing, pkg.Summary,
-			string(pricingJSON), string(highlightsJSON), pkg.ImageID, pkg.ImageURL, i, ts, ts,
+			pkg.ReportingPoint, pkg.ImportantNotes,
+			string(pricingJSON), string(highlightsJSON), string(exclusionsJSON), string(itineraryJSON),
+			pkg.ImageID, pkg.ImageURL, i, ts, ts,
 		); err != nil {
 			return err
 		}
@@ -983,7 +1003,7 @@ func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
 }
 
 func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
-	q := "SELECT id, name, package_type, persons, duration, timing, summary, pricing_json, highlights_json, image_id, image_url, active, sort_order FROM packages"
+	q := "SELECT id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order FROM packages"
 	if activeOnly {
 		q += " WHERE active = 1"
 	}
@@ -996,9 +1016,9 @@ func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
 	list := make([]model.Package, 0)
 	for rows.Next() {
 		var pkg model.Package
-		var pricingRaw, highlightsRaw string
+		var pricingRaw, highlightsRaw, exclusionsRaw, itineraryRaw string
 		var active int
-		if err := rows.Scan(&pkg.ID, &pkg.Name, &pkg.PackageType, &pkg.Persons, &pkg.Duration, &pkg.Timing, &pkg.Summary, &pricingRaw, &highlightsRaw, &pkg.ImageID, &pkg.ImageURL, &active, &pkg.SortOrder); err != nil {
+		if err := rows.Scan(&pkg.ID, &pkg.Name, &pkg.PackageType, &pkg.Persons, &pkg.Duration, &pkg.Timing, &pkg.Summary, &pkg.ReportingPoint, &pkg.ImportantNotes, &pricingRaw, &highlightsRaw, &exclusionsRaw, &itineraryRaw, &pkg.ImageID, &pkg.ImageURL, &active, &pkg.SortOrder); err != nil {
 			return nil, err
 		}
 		if pkg.PackageType == "" {
@@ -1010,11 +1030,24 @@ func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
 		pkg.Active = active != 0
 		_ = json.Unmarshal([]byte(pricingRaw), &pkg.Pricing)
 		_ = json.Unmarshal([]byte(highlightsRaw), &pkg.Highlights)
+		_ = json.Unmarshal([]byte(exclusionsRaw), &pkg.Exclusions)
+		_ = json.Unmarshal([]byte(itineraryRaw), &pkg.Itinerary)
 		if pkg.Pricing == nil {
 			pkg.Pricing = []model.PriceTier{}
 		}
 		if pkg.Highlights == nil {
 			pkg.Highlights = []string{}
+		}
+		if pkg.Exclusions == nil {
+			pkg.Exclusions = []string{}
+		}
+		if pkg.Itinerary == nil {
+			pkg.Itinerary = []model.ItineraryDay{}
+		}
+		for i := range pkg.Itinerary {
+			if pkg.Itinerary[i].Stops == nil {
+				pkg.Itinerary[i].Stops = []model.ItineraryStop{}
+			}
 		}
 		list = append(list, pkg)
 	}
@@ -1077,6 +1110,8 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 
 	pricingJSON, _ := json.Marshal(input.Pricing)
 	highlightsJSON, _ := json.Marshal(input.Highlights)
+	exclusionsJSON, _ := json.Marshal(input.Exclusions)
+	itineraryJSON, _ := json.Marshal(input.Itinerary)
 	activeVal := 0
 	if input.Active {
 		activeVal = 1
@@ -1086,9 +1121,9 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 	if exists {
 		_, err = s.db.Exec(`
 			UPDATE packages
-			SET name = ?, package_type = ?, persons = ?, duration = ?, timing = ?, summary = ?, pricing_json = ?, highlights_json = ?, image_id = ?, image_url = ?, active = ?, updated_at = ?
+			SET name = ?, package_type = ?, persons = ?, duration = ?, timing = ?, summary = ?, reporting_point = ?, important_notes = ?, pricing_json = ?, highlights_json = ?, exclusions_json = ?, itinerary_json = ?, image_id = ?, image_url = ?, active = ?, updated_at = ?
 			WHERE id = ?`,
-			input.Name, input.PackageType, input.Persons, input.Duration, input.Timing, input.Summary, string(pricingJSON), string(highlightsJSON), input.ImageID, input.ImageURL, activeVal, ts, input.ID,
+			input.Name, input.PackageType, input.Persons, input.Duration, input.Timing, input.Summary, input.ReportingPoint, input.ImportantNotes, string(pricingJSON), string(highlightsJSON), string(exclusionsJSON), string(itineraryJSON), input.ImageID, input.ImageURL, activeVal, ts, input.ID,
 		)
 	} else {
 		var maxOrder sql.NullInt64
@@ -1100,9 +1135,9 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 		input.SortOrder = nextOrder
 		_, err = s.db.Exec(`
 			INSERT INTO packages
-				(id, name, package_type, persons, duration, timing, summary, pricing_json, highlights_json, image_id, image_url, active, sort_order, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			input.ID, input.Name, input.PackageType, input.Persons, input.Duration, input.Timing, input.Summary, string(pricingJSON), string(highlightsJSON), input.ImageID, input.ImageURL, activeVal, nextOrder, ts, ts,
+				(id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			input.ID, input.Name, input.PackageType, input.Persons, input.Duration, input.Timing, input.Summary, input.ReportingPoint, input.ImportantNotes, string(pricingJSON), string(highlightsJSON), string(exclusionsJSON), string(itineraryJSON), input.ImageID, input.ImageURL, activeVal, nextOrder, ts, ts,
 		)
 	}
 	if err != nil {

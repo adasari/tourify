@@ -69,19 +69,23 @@ func LoadDefaultSiteConfig(path string) (*model.SiteConfig, error) {
 	}
 
 	type rawPackage struct {
-		ID          string            `json:"id"`
-		Name        string            `json:"name"`
-		PackageType string            `json:"packageType"`
-		Persons     int               `json:"persons"`
-		Duration    string            `json:"duration"`
-		Timing      string            `json:"timing"`
-		Summary     string            `json:"summary"`
-		Pricing     []model.PriceTier `json:"pricing"`
-		Highlights  []string          `json:"highlights"`
-		ImageID     string            `json:"imageId"`
-		ImageURL    string            `json:"imageUrl"`
-		Active      *bool             `json:"active"`
-		SortOrder   int               `json:"sortOrder"`
+		ID             string               `json:"id"`
+		Name           string               `json:"name"`
+		PackageType    string               `json:"packageType"`
+		Persons        int                  `json:"persons"`
+		Duration       string               `json:"duration"`
+		Timing         string               `json:"timing"`
+		Summary        string               `json:"summary"`
+		ReportingPoint string               `json:"reportingPoint"`
+		ImportantNotes string               `json:"importantNotes"`
+		Pricing        []model.PriceTier    `json:"pricing"`
+		Highlights     []string             `json:"highlights"`
+		Exclusions     []string             `json:"exclusions"`
+		Itinerary      []model.ItineraryDay `json:"itinerary"`
+		ImageID        string               `json:"imageId"`
+		ImageURL       string               `json:"imageUrl"`
+		Active         *bool                `json:"active"`
+		SortOrder      int                  `json:"sortOrder"`
 	}
 	type rawTestimonial struct {
 		ID        string `json:"id"`
@@ -159,24 +163,41 @@ func LoadDefaultSiteConfig(path string) (*model.SiteConfig, error) {
 		if highlights == nil {
 			highlights = []string{}
 		}
+		exclusions := rp.Exclusions
+		if exclusions == nil {
+			exclusions = []string{}
+		}
+		itinerary := rp.Itinerary
+		if itinerary == nil {
+			itinerary = []model.ItineraryDay{}
+		}
+		for idx := range itinerary {
+			if itinerary[idx].Stops == nil {
+				itinerary[idx].Stops = []model.ItineraryStop{}
+			}
+		}
 		sortOrder := rp.SortOrder
 		if sortOrder == 0 && i > 0 {
 			sortOrder = i
 		}
 		packages = append(packages, model.Package{
-			ID:          rp.ID,
-			Name:        rp.Name,
-			PackageType: pkgType,
-			Persons:     persons,
-			Duration:    rp.Duration,
-			Timing:      rp.Timing,
-			Summary:     rp.Summary,
-			Pricing:     pricing,
-			Highlights:  highlights,
-			ImageID:     rp.ImageID,
-			ImageURL:    rp.ImageURL,
-			Active:      active,
-			SortOrder:   sortOrder,
+			ID:             rp.ID,
+			Name:           rp.Name,
+			PackageType:    pkgType,
+			Persons:        persons,
+			Duration:       rp.Duration,
+			Timing:         rp.Timing,
+			Summary:        rp.Summary,
+			ReportingPoint: strings.TrimSpace(rp.ReportingPoint),
+			ImportantNotes: strings.TrimSpace(rp.ImportantNotes),
+			Pricing:        pricing,
+			Highlights:     highlights,
+			Exclusions:     exclusions,
+			Itinerary:      itinerary,
+			ImageID:        rp.ImageID,
+			ImageURL:       rp.ImageURL,
+			Active:         active,
+			SortOrder:      sortOrder,
 		})
 	}
 
