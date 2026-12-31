@@ -225,6 +225,8 @@ function withCustomTime(value) {
   return label ? [...TIME_SLOTS, { value: val, label }] : TIME_SLOTS;
 }
 
+const inFlightDeletes = new Set();
+
 createApp({
   data() {
     return {
@@ -891,7 +893,8 @@ createApp({
     },
 
     async deleteBooking(booking) {
-      if (!window.confirm(`Delete booking ${booking.reference}? It will be removed from active bookings while its details remain archived in the database.`)) return;
+      if (!booking || inFlightDeletes.has(`booking:${booking.id}`)) return;
+      inFlightDeletes.add(`booking:${booking.id}`);
       try {
         await api(`/api/admin/bookings/${booking.id}`, { method: "DELETE" });
         if (this.$refs.bookingDialog.open && this.activeBooking?.id === booking.id) {
@@ -901,6 +904,8 @@ createApp({
         await this.loadBookings();
       } catch (err) {
         this.showToast(err.message, true);
+      } finally {
+        inFlightDeletes.delete(`booking:${booking.id}`);
       }
     },
 
@@ -1142,13 +1147,16 @@ createApp({
     },
 
     async deletePackage(pkg) {
-      if (!window.confirm(`Delete package "${pkg.name}"? It will be removed from the website and admin list while its details remain archived in the database.`)) return;
+      if (!pkg || inFlightDeletes.has(`package:${pkg.id}`)) return;
+      inFlightDeletes.add(`package:${pkg.id}`);
       try {
         await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, { method: "DELETE" });
         this.showToast(`Deleted "${pkg.name}".`);
         await Promise.all([this.loadPackages(), this.refreshDashboardStats()]);
       } catch (err) {
         this.showToast(err.message, true);
+      } finally {
+        inFlightDeletes.delete(`package:${pkg.id}`);
       }
     },
 
