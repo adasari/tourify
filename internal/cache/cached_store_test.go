@@ -154,7 +154,7 @@ func (s *countingStore) ReorderPackages(ids []string) ([]model.Package, error) {
 	s.inc("ReorderPackages")
 	return clonePackages(s.packages), nil
 }
-func (s *countingStore) DeletePackage(id string) error {
+func (s *countingStore) DeletePackage(id, deletedBy string) error {
 	s.inc("DeletePackage")
 	return nil
 }
@@ -264,7 +264,7 @@ func (s *countingStore) UpdateBookingStatus(id int64, status string) (*model.Boo
 	s.bookings[0].Status = status
 	return cloneBooking(&s.bookings[0]), nil
 }
-func (s *countingStore) DeleteBooking(id int64) error {
+func (s *countingStore) DeleteBooking(id int64, deletedBy string) error {
 	s.inc("DeleteBooking")
 	return nil
 }

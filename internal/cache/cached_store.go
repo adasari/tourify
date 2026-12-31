@@ -40,7 +40,7 @@ type BackingStore interface {
 	ListPackages(activeOnly bool) ([]model.Package, error)
 	UpsertPackage(id string, input model.Package) (*model.Package, error)
 	ReorderPackages(ids []string) ([]model.Package, error)
-	DeletePackage(id string) error
+	DeletePackage(id, deletedBy string) error
 
 	ListTestimonials(activeOnly bool) ([]model.Testimonial, error)
 	UpsertTestimonial(id string, input model.Testimonial) (*model.Testimonial, error)
@@ -55,7 +55,7 @@ type BackingStore interface {
 	GetBookingByID(id int64) (*model.Booking, error)
 	UpdateBooking(id int64, status, note, author string) (*model.Booking, error)
 	UpdateBookingStatus(id int64, status string) (*model.Booking, error)
-	DeleteBooking(id int64) error
+	DeleteBooking(id int64, deletedBy string) error
 	GetDashboardStats() (*model.DashboardStats, error)
 }
 
@@ -230,8 +230,8 @@ func (s *CachedStore) ReorderPackages(ids []string) ([]model.Package, error) {
 	return pkgs, nil
 }
 
-func (s *CachedStore) DeletePackage(id string) error {
-	if err := s.base.DeletePackage(id); err != nil {
+func (s *CachedStore) DeletePackage(id, deletedBy string) error {
+	if err := s.base.DeletePackage(id, deletedBy); err != nil {
 		return err
 	}
 	s.cache.Delete(keyPackagesAll, keyPackagesActive, keySitePublic, keyDashboardStats)
@@ -399,8 +399,8 @@ func (s *CachedStore) UpdateBookingStatus(id int64, status string) (*model.Booki
 	return b, nil
 }
 
-func (s *CachedStore) DeleteBooking(id int64) error {
-	if err := s.base.DeleteBooking(id); err != nil {
+func (s *CachedStore) DeleteBooking(id int64, deletedBy string) error {
+	if err := s.base.DeleteBooking(id, deletedBy); err != nil {
 		return err
 	}
 	s.cache.DeletePrefix(prefixBookings)

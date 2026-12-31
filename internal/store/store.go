@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
@@ -151,12 +152,14 @@ CREATE TABLE IF NOT EXISTS packages (
 	highlights_json TEXT NOT NULL DEFAULT '[]',
 	exclusions_json TEXT NOT NULL DEFAULT '[]',
 	itinerary_json TEXT NOT NULL DEFAULT '[]',
-	image_id TEXT NOT NULL REFERENCES photos(id) ON DELETE RESTRICT,
+	image_id TEXT NOT NULL,
 	image_url TEXT NOT NULL DEFAULT '',
 	active INTEGER NOT NULL DEFAULT 1,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+	updated_at TEXT NOT NULL,
+	deleted_at TEXT NOT NULL DEFAULT '',
+	deleted_by TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS bookings (
@@ -171,7 +174,9 @@ CREATE TABLE IF NOT EXISTS bookings (
 	guests INTEGER NOT NULL,
 	notes TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT 'pending',
-	created_at TEXT NOT NULL
+	created_at TEXT NOT NULL,
+	deleted_at TEXT NOT NULL DEFAULT '',
+	deleted_by TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at DESC);
@@ -217,6 +222,9 @@ CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_
 		return err
 	}
 	if err := s.ensurePackageColumns(); err != nil {
+		return err
+	}
+	if err := s.ensureBookingColumns(); err != nil {
 		return err
 	}
 	return s.migrateLegacyPhotoTestimonials()
@@ -400,6 +408,8 @@ func (s *Store) ensurePackageColumns() error {
 		{"important_notes", "ALTER TABLE packages ADD COLUMN important_notes TEXT NOT NULL DEFAULT ''"},
 		{"exclusions_json", "ALTER TABLE packages ADD COLUMN exclusions_json TEXT NOT NULL DEFAULT '[]'"},
 		{"itinerary_json", "ALTER TABLE packages ADD COLUMN itinerary_json TEXT NOT NULL DEFAULT '[]'"},
+		{"deleted_at", "ALTER TABLE packages ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"},
+		{"deleted_by", "ALTER TABLE packages ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, col := range additions {
 		if !existing[col.name] {
@@ -407,6 +417,142 @@ func (s *Store) ensurePackageColumns() error {
 				return fmt.Errorf("migrate packages.%s: %w", col.name, err)
 			}
 		}
+	}
+	if err := s.dropPackagesPhotoForeignKeyIfPresent(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("CREATE INDEX IF NOT EXISTS idx_packages_deleted_at ON packages(deleted_at)"); err != nil {
+		return fmt.Errorf("create idx_packages_deleted_at: %w", err)
+	}
+	return nil
+}
+
+// dropPackagesPhotoForeignKeyIfPresent removes the legacy ON DELETE RESTRICT FK from packages.image_id
+// so soft-deleted packages preserve their original image_id without blocking DeletePhoto.
+// Live packages still block photo deletion via the application-level check in DeletePhoto.
+func (s *Store) dropPackagesPhotoForeignKeyIfPresent() error {
+	rows, err := s.db.Query("PRAGMA foreign_key_list(packages)")
+	if err != nil {
+		return err
+	}
+	hasPhotoFK := false
+	for rows.Next() {
+		var id, seq int
+		var table, from, to, onUpdate, onDelete, match string
+		if err := rows.Scan(&id, &seq, &table, &from, &to, &onUpdate, &onDelete, &match); err != nil {
+			rows.Close()
+			return err
+		}
+		if table == "photos" {
+			hasPhotoFK = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !hasPhotoFK {
+		return nil
+	}
+
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
+		return fmt.Errorf("disable foreign keys for packages migration: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	const rebuildSQL = `
+CREATE TABLE packages_soft_delete_migrated (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	package_type TEXT NOT NULL DEFAULT 'sightseeing',
+	persons INTEGER NOT NULL DEFAULT 1,
+	duration TEXT NOT NULL,
+	timing TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	reporting_point TEXT NOT NULL DEFAULT '',
+	important_notes TEXT NOT NULL DEFAULT '',
+	pricing_json TEXT NOT NULL DEFAULT '[]',
+	highlights_json TEXT NOT NULL DEFAULT '[]',
+	exclusions_json TEXT NOT NULL DEFAULT '[]',
+	itinerary_json TEXT NOT NULL DEFAULT '[]',
+	image_id TEXT NOT NULL,
+	image_url TEXT NOT NULL DEFAULT '',
+	active INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL,
+	deleted_at TEXT NOT NULL DEFAULT '',
+	deleted_by TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO packages_soft_delete_migrated
+	(id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at, deleted_at, deleted_by)
+SELECT
+	id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at, deleted_at, deleted_by
+FROM packages;
+DROP TABLE packages;
+ALTER TABLE packages_soft_delete_migrated RENAME TO packages;
+`
+	if _, err := tx.ExecContext(ctx, rebuildSQL); err != nil {
+		return fmt.Errorf("migrate packages table for soft delete: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
+		return fmt.Errorf("re-enable foreign keys after packages migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) ensureBookingColumns() error {
+	rows, err := s.db.Query("PRAGMA table_info(bookings)")
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	additions := []struct{ name, ddl string }{
+		{"deleted_at", "ALTER TABLE bookings ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''"},
+		{"deleted_by", "ALTER TABLE bookings ADD COLUMN deleted_by TEXT NOT NULL DEFAULT ''"},
+	}
+	for _, col := range additions {
+		if !existing[col.name] {
+			if _, err := s.db.Exec(col.ddl); err != nil {
+				return fmt.Errorf("migrate bookings.%s: %w", col.name, err)
+			}
+		}
+	}
+	if _, err := s.db.Exec("CREATE INDEX IF NOT EXISTS idx_bookings_deleted_at ON bookings(deleted_at)"); err != nil {
+		return fmt.Errorf("create idx_bookings_deleted_at: %w", err)
 	}
 	return nil
 }
@@ -993,7 +1139,7 @@ func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
 		return nil, errors.New("Keep at least one photo on the website.")
 	}
 	var usedBy string
-	err = s.db.QueryRow("SELECT name FROM packages WHERE image_id = ? LIMIT 1", id).Scan(&usedBy)
+	err = s.db.QueryRow("SELECT name FROM packages WHERE image_id = ? AND deleted_at = '' LIMIT 1", id).Scan(&usedBy)
 	if err == nil {
 		return nil, fmt.Errorf("Photo is used by package %q. Choose another photo for that package first.", usedBy)
 	}
@@ -1016,9 +1162,9 @@ func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
 }
 
 func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
-	q := "SELECT id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order FROM packages"
+	q := "SELECT id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order FROM packages WHERE deleted_at = ''"
 	if activeOnly {
-		q += " WHERE active = 1"
+		q += " AND active = 1"
 	}
 	q += " ORDER BY sort_order ASC, created_at ASC"
 	rows, err := s.db.Query(q)
@@ -1083,7 +1229,7 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 	var exists bool
 	var existingActive int
 	if id != "" {
-		err := s.db.QueryRow("SELECT active FROM packages WHERE id = ?", id).Scan(&existingActive)
+		err := s.db.QueryRow("SELECT active FROM packages WHERE id = ? AND deleted_at = ''", id).Scan(&existingActive)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.ErrNotFound
 		}
@@ -1113,7 +1259,7 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 
 	if exists && existingActive != 0 && !input.Active {
 		var otherActive int
-		if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1 AND id != ?", input.ID).Scan(&otherActive); err != nil {
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1 AND deleted_at = '' AND id != ?", input.ID).Scan(&otherActive); err != nil {
 			return nil, err
 		}
 		if otherActive < 1 {
@@ -1135,12 +1281,12 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 		_, err = s.db.Exec(`
 			UPDATE packages
 			SET name = ?, package_type = ?, persons = ?, duration = ?, timing = ?, summary = ?, reporting_point = ?, important_notes = ?, pricing_json = ?, highlights_json = ?, exclusions_json = ?, itinerary_json = ?, image_id = ?, image_url = ?, active = ?, updated_at = ?
-			WHERE id = ?`,
+			WHERE id = ? AND deleted_at = ''`,
 			input.Name, input.PackageType, input.Persons, input.Duration, input.Timing, input.Summary, input.ReportingPoint, input.ImportantNotes, string(pricingJSON), string(highlightsJSON), string(exclusionsJSON), string(itineraryJSON), input.ImageID, input.ImageURL, activeVal, ts, input.ID,
 		)
 	} else {
 		var maxOrder sql.NullInt64
-		_ = s.db.QueryRow("SELECT MAX(sort_order) FROM packages").Scan(&maxOrder)
+		_ = s.db.QueryRow("SELECT MAX(sort_order) FROM packages WHERE deleted_at = ''").Scan(&maxOrder)
 		nextOrder := 0
 		if maxOrder.Valid {
 			nextOrder = int(maxOrder.Int64) + 1
@@ -1193,7 +1339,7 @@ func (s *Store) ReorderPackages(ids []string) ([]model.Package, error) {
 	}
 	defer tx.Rollback()
 	for i, id := range ids {
-		if _, err := tx.Exec("UPDATE packages SET sort_order = ? WHERE id = ?", i, id); err != nil {
+		if _, err := tx.Exec("UPDATE packages SET sort_order = ? WHERE id = ? AND deleted_at = ''", i, id); err != nil {
 			return nil, err
 		}
 	}
@@ -1203,9 +1349,13 @@ func (s *Store) ReorderPackages(ids []string) ([]model.Package, error) {
 	return s.ListPackages(false)
 }
 
-func (s *Store) DeletePackage(id string) error {
+func (s *Store) DeletePackage(id, deletedBy string) error {
+	cleanBy := strings.TrimSpace(deletedBy)
+	if cleanBy == "" {
+		cleanBy = "admin"
+	}
 	var active int
-	err := s.db.QueryRow("SELECT active FROM packages WHERE id = ?", id).Scan(&active)
+	err := s.db.QueryRow("SELECT active FROM packages WHERE id = ? AND deleted_at = ''", id).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.ErrNotFound
 	}
@@ -1213,7 +1363,7 @@ func (s *Store) DeletePackage(id string) error {
 		return err
 	}
 	var total int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM packages").Scan(&total); err != nil {
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE deleted_at = ''").Scan(&total); err != nil {
 		return err
 	}
 	if total <= 1 {
@@ -1221,15 +1371,26 @@ func (s *Store) DeletePackage(id string) error {
 	}
 	if active != 0 {
 		var otherActive int
-		if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1 AND id != ?", id).Scan(&otherActive); err != nil {
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1 AND deleted_at = '' AND id != ?", id).Scan(&otherActive); err != nil {
 			return err
 		}
 		if otherActive < 1 {
 			return errors.New("Activate another package before deleting this one.")
 		}
 	}
-	_, err = s.db.Exec("DELETE FROM packages WHERE id = ?", id)
-	return err
+	ts := nowISO()
+	res, err := s.db.Exec(
+		"UPDATE packages SET active = 0, deleted_at = ?, deleted_by = ?, updated_at = ? WHERE id = ? AND deleted_at = ''",
+		ts, cleanBy, ts, id,
+	)
+	if err != nil {
+		return err
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return model.ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) ListTestimonials(activeOnly bool) ([]model.Testimonial, error) {
@@ -1436,7 +1597,7 @@ func (s *Store) CreateBooking(in model.BookingInput) (*model.Booking, error) {
 	var pkgID sql.NullString
 	pkgName := "Help me choose"
 	if in.PackageID != "help" {
-		err := s.db.QueryRow("SELECT name FROM packages WHERE id = ? AND active = 1", in.PackageID).Scan(&pkgName)
+		err := s.db.QueryRow("SELECT name FROM packages WHERE id = ? AND active = 1 AND deleted_at = ''", in.PackageID).Scan(&pkgName)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, errors.New("The selected package is no longer available. Please choose another package.")
 		}
@@ -1470,7 +1631,7 @@ func escapeLikePattern(s string) string {
 }
 
 func buildBookingWhere(q model.BookingQuery) (string, []any) {
-	clauses := make([]string, 0, 4)
+	clauses := []string{"deleted_at = ''"}
 	args := make([]any, 0, 10)
 	now := time.Now().UTC()
 
@@ -1681,7 +1842,7 @@ func (s *Store) GetBookingByID(id int64) (*model.Booking, error) {
 	var b model.Booking
 	err := s.db.QueryRow(`
 		SELECT id, reference, customer_name, customer_phone, customer_email, COALESCE(package_id, ''), package_name, travel_date, guests, notes, status, created_at
-		FROM bookings WHERE id = ?`, id,
+		FROM bookings WHERE id = ? AND deleted_at = ''`, id,
 	).Scan(&b.ID, &b.Reference, &b.CustomerName, &b.CustomerPhone, &b.CustomerEmail, &b.PackageID, &b.PackageName, &b.TravelDate, &b.Guests, &b.Notes, &b.Status, &b.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.ErrNotFound
@@ -1745,7 +1906,7 @@ func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Boo
 	defer tx.Rollback()
 
 	var prevStatus string
-	err = tx.QueryRow("SELECT status FROM bookings WHERE id = ?", id).Scan(&prevStatus)
+	err = tx.QueryRow("SELECT status FROM bookings WHERE id = ? AND deleted_at = ''", id).Scan(&prevStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.ErrNotFound
 	}
@@ -1762,7 +1923,7 @@ func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Boo
 
 	statusChanged := cleanStatus != prevStatus
 	if statusChanged {
-		if _, err := tx.Exec("UPDATE bookings SET status = ? WHERE id = ?", cleanStatus, id); err != nil {
+		if _, err := tx.Exec("UPDATE bookings SET status = ? WHERE id = ? AND deleted_at = ''", cleanStatus, id); err != nil {
 			return nil, err
 		}
 	}
@@ -1795,8 +1956,15 @@ func (s *Store) UpdateBookingStatus(id int64, status string) (*model.Booking, er
 	return s.UpdateBooking(id, status, "", "")
 }
 
-func (s *Store) DeleteBooking(id int64) error {
-	res, err := s.db.Exec("DELETE FROM bookings WHERE id = ?", id)
+func (s *Store) DeleteBooking(id int64, deletedBy string) error {
+	cleanBy := strings.TrimSpace(deletedBy)
+	if cleanBy == "" {
+		cleanBy = "admin"
+	}
+	res, err := s.db.Exec(
+		"UPDATE bookings SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at = ''",
+		nowISO(), cleanBy, id,
+	)
 	if err != nil {
 		return err
 	}
@@ -1810,16 +1978,16 @@ func (s *Store) DeleteBooking(id int64) error {
 func (s *Store) GetDashboardStats() (*model.DashboardStats, error) {
 	cutoff30d := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	var stats model.DashboardStats
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings").Scan(&stats.TotalBookings); err != nil {
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE deleted_at = ''").Scan(&stats.TotalBookings); err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE created_at >= ?", cutoff30d).Scan(&stats.Last30DaysBookings); err != nil {
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE deleted_at = '' AND created_at >= ?", cutoff30d).Scan(&stats.Last30DaysBookings); err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE status = 'pending'").Scan(&stats.PendingBookings); err != nil {
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE deleted_at = '' AND status = 'pending'").Scan(&stats.PendingBookings); err != nil {
 		return nil, err
 	}
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1").Scan(&stats.ActivePackages); err != nil {
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM packages WHERE active = 1 AND deleted_at = ''").Scan(&stats.ActivePackages); err != nil {
 		return nil, err
 	}
 	if err := s.db.QueryRow(`
@@ -1828,7 +1996,7 @@ func (s *Store) GetDashboardStats() (*model.DashboardStats, error) {
 				WHEN TRIM(customer_email) != '' THEN LOWER(TRIM(customer_email))
 				ELSE REPLACE(REPLACE(REPLACE(REPLACE(TRIM(customer_phone), ' ', ''), '-', ''), '(', ''), ')', '')
 			END
-		) FROM bookings`,
+		) FROM bookings WHERE deleted_at = ''`,
 	).Scan(&stats.TotalCustomers); err != nil {
 		return nil, err
 	}

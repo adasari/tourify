@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -134,8 +135,29 @@ func TestBookingsRangeFilteringAndStats(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
 
-	if err := st.DeleteBooking(older.ID); err != nil {
+	if err := st.DeleteBooking(older.ID, "owner"); err != nil {
 		t.Fatalf("DeleteBooking: %v", err)
+	}
+	if err := st.DeleteBooking(older.ID, "owner"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound deleting already soft-deleted booking, got %v", err)
+	}
+	if _, err := st.GetBookingByID(older.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound fetching soft-deleted booking, got %v", err)
+	}
+	afterDelAll, err := st.ListBookings("all", "")
+	if err != nil || len(afterDelAll) != 1 || afterDelAll[0].ID != recent.ID {
+		t.Fatalf("expected soft-deleted booking excluded from ListBookings, got %+v err=%v", afterDelAll, err)
+	}
+	afterDelStats, err := st.GetDashboardStats()
+	if err != nil || afterDelStats.TotalBookings != 1 || afterDelStats.TotalCustomers != 1 {
+		t.Fatalf("expected soft-deleted booking excluded from dashboard stats, got %+v err=%v", afterDelStats, err)
+	}
+	var dbName, dbDeletedAt, dbDeletedBy string
+	if err := st.db.QueryRow(`SELECT customer_name, deleted_at, deleted_by FROM bookings WHERE id = ?`, older.ID).Scan(&dbName, &dbDeletedAt, &dbDeletedBy); err != nil {
+		t.Fatalf("expected soft-deleted booking row preserved in DB: %v", err)
+	}
+	if dbName != "Kiran Kumar" || dbDeletedAt == "" || dbDeletedBy != "owner" {
+		t.Fatalf("unexpected soft-deleted booking DB columns: name=%q deleted_at=%q deleted_by=%q", dbName, dbDeletedAt, dbDeletedBy)
 	}
 }
 
@@ -741,7 +763,7 @@ func TestListBookingsPagePaginationDateAndTripFilters(t *testing.T) {
 	}
 }
 
-func TestUpdateBookingActivityLogAndCascadeDelete(t *testing.T) {
+func TestUpdateBookingActivityLogAndSoftDelete(t *testing.T) {
 	st := openTestStore(t)
 
 	b, err := st.CreateBooking(model.BookingInput{
@@ -814,16 +836,268 @@ func TestUpdateBookingActivityLogAndCascadeDelete(t *testing.T) {
 		t.Fatalf("expected error for overlong admin note")
 	}
 
-	// 7. Deleting booking cascades and removes booking_activities rows
-	if err := st.DeleteBooking(b.ID); err != nil {
+	// 7. Deleting booking soft-deletes it and preserves BOTH booking details AND all booking_activities rows in DB
+	if err := st.DeleteBooking(b.ID, "anildasari"); err != nil {
 		t.Fatalf("DeleteBooking: %v", err)
+	}
+	if _, err := st.GetBookingByID(b.ID); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for soft-deleted booking, got %v", err)
+	}
+	if _, err := st.UpdateBooking(b.ID, "cancelled", "Too late", "anildasari"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound updating soft-deleted booking, got %v", err)
+	}
+	afterPage, err := st.ListBookingsPage(model.BookingQuery{Range: "all", Page: 1, PageSize: 20})
+	if err != nil || afterPage.Total != 0 || len(afterPage.Bookings) != 0 {
+		t.Fatalf("expected soft-deleted booking hidden from ListBookingsPage, got %+v err=%v", afterPage, err)
+	}
+	var keptName, keptNotes, deletedAt, deletedBy string
+	if err := st.db.QueryRow(`SELECT customer_name, notes, deleted_at, deleted_by FROM bookings WHERE id = ?`, b.ID).Scan(&keptName, &keptNotes, &deletedAt, &deletedBy); err != nil {
+		t.Fatalf("expected soft-deleted booking row preserved in DB: %v", err)
+	}
+	if keptName != "Priya Sharma" || keptNotes != "Need vegetarian lunch" || deletedAt == "" || deletedBy != "anildasari" {
+		t.Fatalf("unexpected preserved booking row: name=%q notes=%q deleted_at=%q deleted_by=%q", keptName, keptNotes, deletedAt, deletedBy)
 	}
 	var remaining int
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM booking_activities WHERE booking_id = ?`, b.ID).Scan(&remaining); err != nil {
 		t.Fatalf("count remaining activities: %v", err)
 	}
-	if remaining != 0 {
-		t.Fatalf("expected cascade delete of booking_activities, got %d remaining", remaining)
+	if remaining != 3 {
+		t.Fatalf("expected all 3 booking_activities preserved after soft delete, got %d", remaining)
+	}
+}
+
+func TestSoftDeletePackagePreservesDBDetailsAndReleasesPhoto(t *testing.T) {
+	st := openTestStore(t)
+
+	// Upload a dedicated photo used ONLY by a custom package
+	extraPhoto, err := st.AddPhoto("assets/packages/images/extra-softdel.jpg", "Dedicated package cover", "packages", "", false)
+	if err != nil {
+		t.Fatalf("AddPhoto: %v", err)
+	}
+
+	created, err := st.UpsertPackage("", model.Package{
+		Name:           "Heritage River Expedition",
+		PackageType:    "sightseeing",
+		Persons:        4,
+		Duration:       "2 Days",
+		Timing:         "06:30 AM – 06:00 PM",
+		Summary:        "Two-day guided river expedition.",
+		ReportingPoint: "Main Boat Jetty, Pattiseema",
+		ImportantNotes: "Carry light woolens.",
+		ImageID:        extraPhoto.ID,
+		Pricing:        []model.PriceTier{{Label: "Adult", Price: "₹2,400"}},
+		Highlights:     []string{"Village lunch", "Boat guide"},
+		Exclusions:     []string{"Personal expenses"},
+		Itinerary: []model.ItineraryDay{
+			{Title: "Day 1", Stops: []model.ItineraryStop{{Time: "07:00 AM", Detail: "Departure"}}},
+		},
+		Active: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertPackage: %v", err)
+	}
+
+	// While package is live, deleting its photo must fail
+	if _, err := st.DeletePhoto(extraPhoto.ID); err == nil {
+		t.Fatalf("expected error deleting photo referenced by live package")
+	}
+
+	beforeStats, err := st.GetDashboardStats()
+	if err != nil {
+		t.Fatalf("GetDashboardStats before: %v", err)
+	}
+
+	// Soft-delete the package
+	if err := st.DeletePackage(created.ID, "anildasari"); err != nil {
+		t.Fatalf("DeletePackage: %v", err)
+	}
+	// Second delete returns ErrNotFound
+	if err := st.DeletePackage(created.ID, "someone-else"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound deleting already soft-deleted package, got %v", err)
+	}
+
+	// Hidden from ListPackages(false), ListPackages(true), GetPublicSiteConfig, and GetDashboardStats
+	allLive, err := st.ListPackages(false)
+	if err != nil {
+		t.Fatalf("ListPackages(false): %v", err)
+	}
+	for _, p := range allLive {
+		if p.ID == created.ID {
+			t.Fatalf("soft-deleted package must not appear in ListPackages(false)")
+		}
+	}
+	pubCfg, err := st.GetPublicSiteConfig()
+	if err != nil {
+		t.Fatalf("GetPublicSiteConfig: %v", err)
+	}
+	for _, p := range pubCfg.Packages {
+		if p.ID == created.ID {
+			t.Fatalf("soft-deleted package must not appear in public site config")
+		}
+	}
+	afterStats, err := st.GetDashboardStats()
+	if err != nil || afterStats.ActivePackages != beforeStats.ActivePackages-1 {
+		t.Fatalf("expected ActivePackages to decrement by 1, before=%d after=%+v err=%v", beforeStats.ActivePackages, afterStats, err)
+	}
+
+	// Cannot update or book a soft-deleted package
+	if _, err := st.UpsertPackage(created.ID, *created); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound updating soft-deleted package, got %v", err)
+	}
+	if _, err := st.CreateBooking(model.BookingInput{
+		CustomerName:  "Ravi",
+		CustomerPhone: "+91 98765 99999",
+		PackageID:     created.ID,
+		TravelDate:    "2026-12-31",
+		Guests:        2,
+	}); err == nil {
+		t.Fatalf("expected error booking a soft-deleted package")
+	}
+
+	// Reordering remaining live packages succeeds without including the soft-deleted ID
+	liveIDs := make([]string, len(allLive))
+	for i, p := range allLive {
+		liveIDs[i] = p.ID
+	}
+	if _, err := st.ReorderPackages(liveIDs); err != nil {
+		t.Fatalf("ReorderPackages after soft delete: %v", err)
+	}
+
+	// Photo that was ONLY used by the soft-deleted package can now be deleted without FK error
+	if _, err := st.DeletePhoto(extraPhoto.ID); err != nil {
+		t.Fatalf("expected photo referenced only by soft-deleted package to be deletable, got %v", err)
+	}
+
+	// Full package record is STILL preserved intact in SQLite with active=0, deleted_at, and deleted_by
+	var dbName, dbSummary, dbItinerary, dbImageID, dbDeletedAt, dbDeletedBy string
+	var dbActive int
+	if err := st.db.QueryRow(`
+		SELECT name, summary, itinerary_json, image_id, active, deleted_at, deleted_by
+		FROM packages WHERE id = ?`, created.ID,
+	).Scan(&dbName, &dbSummary, &dbItinerary, &dbImageID, &dbActive, &dbDeletedAt, &dbDeletedBy); err != nil {
+		t.Fatalf("expected soft-deleted package row preserved in DB: %v", err)
+	}
+	if dbName != "Heritage River Expedition" || dbSummary != "Two-day guided river expedition." || !strings.Contains(dbItinerary, "Departure") || dbImageID != extraPhoto.ID || dbActive != 0 || dbDeletedAt == "" || dbDeletedBy != "anildasari" {
+		t.Fatalf("unexpected preserved package row: name=%q summary=%q itinerary=%q image_id=%q active=%d deleted_at=%q deleted_by=%q", dbName, dbSummary, dbItinerary, dbImageID, dbActive, dbDeletedAt, dbDeletedBy)
+	}
+
+	// Guard: cannot delete the last remaining active package even when soft-deleted rows exist in DB
+	for len(allLive) > 1 {
+		if err := st.DeletePackage(allLive[len(allLive)-1].ID, "anildasari"); err != nil {
+			t.Fatalf("delete extra package: %v", err)
+		}
+		allLive = allLive[:len(allLive)-1]
+	}
+	if err := st.DeletePackage(allLive[0].ID, "anildasari"); err == nil {
+		t.Fatalf("expected error deleting last remaining live package")
+	}
+}
+
+func TestMigrateLegacyBookingsAndPackagesForSoftDelete(t *testing.T) {
+	legacyPath := filepath.Join(t.TempDir(), "pre-soft-delete.db")
+	seedPath := filepath.Join("..", "..", "site-config.json")
+	st, err := Open(legacyPath, seedPath)
+	if err != nil {
+		t.Fatalf("Open seed: %v", err)
+	}
+	b, err := st.CreateBooking(model.BookingInput{
+		CustomerName:  "Legacy Guest",
+		CustomerPhone: "+91 90000 12345",
+		PackageID:     "help",
+		TravelDate:    "2026-12-31",
+		Guests:        2,
+	})
+	if err != nil {
+		t.Fatalf("CreateBooking: %v", err)
+	}
+	// Simulate pre-soft-delete schema (no deleted_at/deleted_by; legacy FK on packages.image_id)
+	if _, err := st.db.Exec(`
+		PRAGMA foreign_keys = OFF;
+		CREATE TABLE bookings_old (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			reference TEXT NOT NULL UNIQUE,
+			customer_name TEXT NOT NULL,
+			customer_phone TEXT NOT NULL,
+			customer_email TEXT NOT NULL DEFAULT '',
+			package_id TEXT,
+			package_name TEXT NOT NULL,
+			travel_date TEXT NOT NULL,
+			guests INTEGER NOT NULL,
+			notes TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			created_at TEXT NOT NULL
+		);
+		INSERT INTO bookings_old SELECT id, reference, customer_name, customer_phone, customer_email, package_id, package_name, travel_date, guests, notes, status, created_at FROM bookings;
+		DROP TABLE bookings;
+		ALTER TABLE bookings_old RENAME TO bookings;
+
+		CREATE TABLE packages_old (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			package_type TEXT NOT NULL DEFAULT 'sightseeing',
+			persons INTEGER NOT NULL DEFAULT 1,
+			duration TEXT NOT NULL,
+			timing TEXT NOT NULL DEFAULT '',
+			summary TEXT NOT NULL DEFAULT '',
+			reporting_point TEXT NOT NULL DEFAULT '',
+			important_notes TEXT NOT NULL DEFAULT '',
+			pricing_json TEXT NOT NULL DEFAULT '[]',
+			highlights_json TEXT NOT NULL DEFAULT '[]',
+			exclusions_json TEXT NOT NULL DEFAULT '[]',
+			itinerary_json TEXT NOT NULL DEFAULT '[]',
+			image_id TEXT NOT NULL REFERENCES photos(id) ON DELETE RESTRICT,
+			image_url TEXT NOT NULL DEFAULT '',
+			active INTEGER NOT NULL DEFAULT 1,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO packages_old SELECT id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at FROM packages;
+		DROP TABLE packages;
+		ALTER TABLE packages_old RENAME TO packages;
+		PRAGMA foreign_keys = ON;
+	`); err != nil {
+		t.Fatalf("simulate legacy pre-soft-delete tables: %v", err)
+	}
+	_ = st.Close()
+
+	migrated, err := Open(legacyPath, seedPath)
+	if err != nil {
+		t.Fatalf("reopen legacy DB for soft-delete migration: %v", err)
+	}
+	defer migrated.Close()
+
+	// Verify FK on packages.image_id was cleanly removed
+	fkRows, err := migrated.db.Query("PRAGMA foreign_key_list(packages)")
+	if err != nil {
+		t.Fatalf("PRAGMA foreign_key_list(packages): %v", err)
+	}
+	fkCount := 0
+	for fkRows.Next() {
+		fkCount++
+	}
+	fkRows.Close()
+	if fkCount != 0 {
+		t.Fatalf("expected legacy FK removed from packages table, got %d FKs", fkCount)
+	}
+
+	// Verify legacy booking and package can be soft-deleted while staying in DB
+	if err := migrated.DeleteBooking(b.ID, "migrator"); err != nil {
+		t.Fatalf("DeleteBooking after migration: %v", err)
+	}
+	pkgs, err := migrated.ListPackages(false)
+	if err != nil || len(pkgs) < 2 {
+		t.Fatalf("expected >=2 seeded packages, got %d err=%v", len(pkgs), err)
+	}
+	if err := migrated.DeletePackage(pkgs[len(pkgs)-1].ID, "migrator"); err != nil {
+		t.Fatalf("DeletePackage after migration: %v", err)
+	}
+	var bDelBy, pDelBy string
+	if err := migrated.db.QueryRow(`SELECT deleted_by FROM bookings WHERE id = ?`, b.ID).Scan(&bDelBy); err != nil || bDelBy != "migrator" {
+		t.Fatalf("expected migrated booking soft-deleted by migrator, got %q err=%v", bDelBy, err)
+	}
+	if err := migrated.db.QueryRow(`SELECT deleted_by FROM packages WHERE id = ?`, pkgs[len(pkgs)-1].ID).Scan(&pDelBy); err != nil || pDelBy != "migrator" {
+		t.Fatalf("expected migrated package soft-deleted by migrator, got %q err=%v", pDelBy, err)
 	}
 }
 

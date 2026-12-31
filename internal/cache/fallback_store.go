@@ -478,11 +478,11 @@ func (s *FallbackStore) ReorderPackages(ids []string) ([]model.Package, error) {
 	return s.next.ReorderPackages(ids)
 }
 
-func (s *FallbackStore) DeletePackage(id string) error {
+func (s *FallbackStore) DeletePackage(id, deletedBy string) error {
 	if s.next == nil {
 		return model.ErrStoreUnavailable
 	}
-	return s.next.DeletePackage(id)
+	return s.next.DeletePackage(id, deletedBy)
 }
 
 func (s *FallbackStore) UpsertTestimonial(id string, input model.Testimonial) (*model.Testimonial, error) {
@@ -548,11 +548,11 @@ func (s *FallbackStore) UpdateBookingStatus(id int64, status string) (*model.Boo
 	return s.next.UpdateBookingStatus(id, status)
 }
 
-func (s *FallbackStore) DeleteBooking(id int64) error {
+func (s *FallbackStore) DeleteBooking(id int64, deletedBy string) error {
 	if s.next == nil {
 		return model.ErrStoreUnavailable
 	}
-	return s.next.DeleteBooking(id)
+	return s.next.DeleteBooking(id, deletedBy)
 }
 
 func (s *FallbackStore) GetDashboardStats() (*model.DashboardStats, error) {

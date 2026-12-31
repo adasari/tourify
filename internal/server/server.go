@@ -48,7 +48,7 @@ type Store interface {
 	ListPackages(activeOnly bool) ([]model.Package, error)
 	UpsertPackage(id string, input model.Package) (*model.Package, error)
 	ReorderPackages(ids []string) ([]model.Package, error)
-	DeletePackage(id string) error
+	DeletePackage(id, deletedBy string) error
 
 	ListTestimonials(activeOnly bool) ([]model.Testimonial, error)
 	UpsertTestimonial(id string, input model.Testimonial) (*model.Testimonial, error)
@@ -63,7 +63,7 @@ type Store interface {
 	GetBookingByID(id int64) (*model.Booking, error)
 	UpdateBooking(id int64, status, note, author string) (*model.Booking, error)
 	UpdateBookingStatus(id int64, status string) (*model.Booking, error)
-	DeleteBooking(id int64) error
+	DeleteBooking(id int64, deletedBy string) error
 	GetDashboardStats() (*model.DashboardStats, error)
 }
 
@@ -457,6 +457,13 @@ func (s *Server) handleGetBooking(w http.ResponseWriter, r *http.Request, _ *mod
 	writeJSON(w, http.StatusOK, masking.FormatBookingForAdmin(*row, reveal))
 }
 
+func adminUsername(user *model.AdminUser) string {
+	if user != nil && strings.TrimSpace(user.Username) != "" {
+		return strings.TrimSpace(user.Username)
+	}
+	return "admin"
+}
+
 func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Request, user *model.AdminUser, _ string) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -481,11 +488,7 @@ func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "Could not load booking.")
 		return
 	}
-	author := "admin"
-	if user != nil && strings.TrimSpace(user.Username) != "" {
-		author = user.Username
-	}
-	row, err := s.store.UpdateBooking(id, body.Status, body.Note, author)
+	row, err := s.store.UpdateBooking(id, body.Status, body.Note, adminUsername(user))
 	if errors.Is(err, model.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Booking not found.")
 		return
@@ -500,7 +503,7 @@ func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, masking.FormatBookingForAdmin(*row, body.Reveal))
 }
 
-func (s *Server) handleDeleteBooking(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
+func (s *Server) handleDeleteBooking(w http.ResponseWriter, r *http.Request, user *model.AdminUser, _ string) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "Invalid booking ID.")
@@ -515,7 +518,7 @@ func (s *Server) handleDeleteBooking(w http.ResponseWriter, r *http.Request, _ *
 		writeError(w, http.StatusInternalServerError, "Could not load booking.")
 		return
 	}
-	err = s.store.DeleteBooking(id)
+	err = s.store.DeleteBooking(id, adminUsername(user))
 	if errors.Is(err, model.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Booking not found.")
 		return
@@ -593,8 +596,8 @@ func (s *Server) handleReorderPackages(w http.ResponseWriter, r *http.Request, _
 	writeJSON(w, http.StatusOK, map[string]any{"packages": packages})
 }
 
-func (s *Server) handleDeletePackage(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
-	err := s.store.DeletePackage(r.PathValue("id"))
+func (s *Server) handleDeletePackage(w http.ResponseWriter, r *http.Request, user *model.AdminUser, _ string) {
+	err := s.store.DeletePackage(r.PathValue("id"), adminUsername(user))
 	if errors.Is(err, model.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Package not found.")
 		return

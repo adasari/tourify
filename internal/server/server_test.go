@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1456,6 +1457,165 @@ func TestBrandedHTMLTitleInjectionAndBookingsPaginationAPI(t *testing.T) {
 	}
 	if lRes.Bookings[0].AdminNoteCount != 2 || lRes.Bookings[0].LatestAdminNote != "Advance received via UPI" {
 		t.Fatalf("expected note summary on list endpoint, got %+v", lRes.Bookings[0])
+	}
+}
+
+func TestServerSoftDeleteBookingAndPackagePreservesDBRows(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	dbPath := filepath.Join(dir, "softdelete.db")
+	st, err := store.Open(dbPath, filepath.Join(staticRoot, "site-config.json"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, _, err := st.EnsureAdminUser("owner", "OwnerSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+
+	wrapped := cache.WrapStore(st, cache.Config{Enabled: true, TTL: 10 * time.Minute})
+	srv, err := New(Config{
+		Store:      wrapped,
+		RootDir:    staticRoot,
+		UploadsDir: filepath.Join(dir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Login as "owner"
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "owner", "password": "OwnerSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	// Create a package via admin API, book it, and add an internal note
+	pkgResp, pkgBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/packages", map[string]any{
+		"name":        "Soft Delete River Special",
+		"packageType": "sightseeing",
+		"persons":     2,
+		"duration":    "1 Day",
+		"imageUrl":    "https://images.example.com/river-special.jpg",
+		"pricing":     []map[string]string{{"label": "Adult", "price": "₹1,500"}},
+		"highlights":  []string{"Guided morning ride"},
+		"active":      true,
+	}, ts.URL)
+	if pkgResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create package failed: %d %s", pkgResp.StatusCode, string(pkgBody))
+	}
+	var createdPkg model.Package
+	if err := json.Unmarshal(pkgBody, &createdPkg); err != nil {
+		t.Fatalf("decode package: %v", err)
+	}
+
+	bResp, bBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", map[string]any{
+		"customerName":  "Lakshmi Narayana",
+		"customerPhone": "+91 98111 22222",
+		"packageId":     createdPkg.ID,
+		"travelDate":    "2026-12-31",
+		"guests":        3,
+		"notes":         "Window seat preference",
+	}, ts.URL)
+	if bResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create booking failed: %d %s", bResp.StatusCode, string(bBody))
+	}
+
+	listResp, listBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all", nil, "")
+	var bList struct {
+		Bookings []model.AdminBookingView `json:"bookings"`
+	}
+	if listResp.StatusCode != http.StatusOK || json.Unmarshal(listBody, &bList) != nil || len(bList.Bookings) != 1 {
+		t.Fatalf("list bookings failed: %d %s", listResp.StatusCode, string(listBody))
+	}
+	bookingID := bList.Bookings[0].ID
+
+	// Add an internal note before soft-deleting
+	noteResp, _ := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), map[string]any{
+		"status": "confirmed",
+		"note":   "Confirmed over phone",
+	}, ts.URL)
+	if noteResp.StatusCode != http.StatusOK {
+		t.Fatalf("patch booking note failed: %d", noteResp.StatusCode)
+	}
+
+	// Soft-delete booking via HTTP DELETE
+	delBResp, _ := doJSON(t, client, http.MethodDelete, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), nil, ts.URL)
+	if delBResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE booking failed: %d", delBResp.StatusCode)
+	}
+	// Repeat DELETE, GET, PATCH return 404
+	if r, _ := doJSON(t, client, http.MethodDelete, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), nil, ts.URL); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on repeat DELETE booking, got %d", r.StatusCode)
+	}
+	if r, _ := doJSON(t, client, http.MethodGet, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), nil, ""); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on GET soft-deleted booking, got %d", r.StatusCode)
+	}
+	if r, _ := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, bookingID), map[string]any{"status": "cancelled"}, ts.URL); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on PATCH soft-deleted booking, got %d", r.StatusCode)
+	}
+
+	// Soft-delete package via HTTP DELETE
+	delPResp, _ := doJSON(t, client, http.MethodDelete, ts.URL+"/api/admin/packages/"+createdPkg.ID, nil, ts.URL)
+	if delPResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE package failed: %d", delPResp.StatusCode)
+	}
+	// Repeat DELETE and PUT return 404; public /api/site omits soft-deleted package
+	if r, _ := doJSON(t, client, http.MethodDelete, ts.URL+"/api/admin/packages/"+createdPkg.ID, nil, ts.URL); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on repeat DELETE package, got %d", r.StatusCode)
+	}
+	if r, _ := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/packages/"+createdPkg.ID, map[string]any{
+		"name":     "Should Fail",
+		"duration": "1 Day",
+		"imageUrl": "https://images.example.com/x.jpg",
+	}, ts.URL); r.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on PUT soft-deleted package, got %d", r.StatusCode)
+	}
+	siteResp, siteBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/site", nil, "")
+	if siteResp.StatusCode != http.StatusOK || strings.Contains(string(siteBody), "Soft Delete River Special") {
+		t.Fatalf("soft-deleted package leaked into /api/site: %d", siteResp.StatusCode)
+	}
+	// Admin bookings list and dashboard stats show 0 active bookings
+	dashResp, dashBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/dashboard", nil, "")
+	if dashResp.StatusCode != http.StatusOK || !strings.Contains(string(dashBody), `"totalBookings":0`) {
+		t.Fatalf("expected totalBookings=0 after soft delete, got %d %s", dashResp.StatusCode, string(dashBody))
+	}
+
+	// Directly inspect SQLite to prove BOTH rows and booking_activities remain intact
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	defer rawDB.Close()
+
+	var bName, bDelAt, bDelBy string
+	if err := rawDB.QueryRow(`SELECT customer_name, deleted_at, deleted_by FROM bookings WHERE id = ?`, bookingID).Scan(&bName, &bDelAt, &bDelBy); err != nil {
+		t.Fatalf("booking row missing from SQLite: %v", err)
+	}
+	if bName != "Lakshmi Narayana" || bDelAt == "" || bDelBy != "owner" {
+		t.Fatalf("unexpected booking row in SQLite: name=%q deleted_at=%q deleted_by=%q", bName, bDelAt, bDelBy)
+	}
+	var actCount int
+	if err := rawDB.QueryRow(`SELECT COUNT(*) FROM booking_activities WHERE booking_id = ?`, bookingID).Scan(&actCount); err != nil || actCount != 1 {
+		t.Fatalf("expected 1 preserved booking_activity in SQLite, got %d err=%v", actCount, err)
+	}
+
+	var pName, pDelAt, pDelBy string
+	var pActive int
+	if err := rawDB.QueryRow(`SELECT name, active, deleted_at, deleted_by FROM packages WHERE id = ?`, createdPkg.ID).Scan(&pName, &pActive, &pDelAt, &pDelBy); err != nil {
+		t.Fatalf("package row missing from SQLite: %v", err)
+	}
+	if pName != "Soft Delete River Special" || pActive != 0 || pDelAt == "" || pDelBy != "owner" {
+		t.Fatalf("unexpected package row in SQLite: name=%q active=%d deleted_at=%q deleted_by=%q", pName, pActive, pDelAt, pDelBy)
 	}
 }
 

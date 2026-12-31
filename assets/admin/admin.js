@@ -891,7 +891,7 @@ createApp({
     },
 
     async deleteBooking(booking) {
-      if (!window.confirm(`Delete booking ${booking.reference}? This cannot be undone.`)) return;
+      if (!window.confirm(`Delete booking ${booking.reference}? It will be removed from active bookings while its details remain archived in the database.`)) return;
       try {
         await api(`/api/admin/bookings/${booking.id}`, { method: "DELETE" });
         if (this.$refs.bookingDialog.open && this.activeBooking?.id === booking.id) {
@@ -1142,7 +1142,7 @@ createApp({
     },
 
     async deletePackage(pkg) {
-      if (!window.confirm(`Delete package "${pkg.name}"?`)) return;
+      if (!window.confirm(`Delete package "${pkg.name}"? It will be removed from the website and admin list while its details remain archived in the database.`)) return;
       try {
         await api(`/api/admin/packages/${encodeURIComponent(pkg.id)}`, { method: "DELETE" });
         this.showToast(`Deleted "${pkg.name}".`);
