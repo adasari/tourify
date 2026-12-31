@@ -322,29 +322,29 @@
               <table class="bookings-table">
                 <thead>
                   <tr>
-                    <th>Reference</th>
-                    <th>Booked at</th>
-                    <th>Customer</th>
-                    <th>Package</th>
-                    <th>{{ settings.features.bookingDateLabel || 'Date' }}</th>
-                    <th>{{ settings.features.bookingGuestsLabel || 'Guests' }}</th>
-                    <th>Status</th>
+                    <th class="col-ref">Reference</th>
+                    <th class="col-booked-at">Booked at</th>
+                    <th class="col-customer">Customer</th>
+                    <th class="col-package">Package</th>
+                    <th class="col-date">{{ settings.features.bookingDateLabel || 'Date' }}</th>
+                    <th class="col-guests">{{ settings.features.bookingGuestsLabel || 'Guests' }}</th>
+                    <th class="col-status">Status</th>
                     <th class="col-actions">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="bookings-tbody">
                   <tr v-for="b in bookings" :key="b.id">
-                    <td><span class="ref-code">{{ b.reference }}</span></td>
-                    <td class="booked-at-cell" :title="b.createdAt">{{ formatDateTime(b.createdAt) }}</td>
-                    <td class="customer-cell">
+                    <td class="col-ref"><span class="ref-code">{{ b.reference }}</span></td>
+                    <td class="col-booked-at booked-at-cell" :title="b.createdAt">{{ formatDateTime(b.createdAt) }}</td>
+                    <td class="col-customer customer-cell">
                       <strong>{{ b.customerName }}</strong>
                       <span>{{ b.customerPhone }}</span>
                       <span v-if="b.customerEmail">{{ b.customerEmail }}</span>
                     </td>
-                    <td>{{ b.packageName }}</td>
-                    <td>{{ b.travelDate }}</td>
-                    <td>{{ b.guests }}</td>
-                    <td>
+                    <td class="col-package">{{ b.packageName }}</td>
+                    <td class="col-date">{{ b.travelDate }}</td>
+                    <td class="col-guests">{{ b.guests }}</td>
+                    <td class="col-status">
                       <div class="status-cell">
                         <span :class="['status-pill', 'status-' + b.status]">{{ b.status }}</span>
                         <button

@@ -127,23 +127,34 @@
 .table-card { border: 1px solid var(--line); border-radius: 14px; background: var(--white); overflow: hidden; }
 .table-scroll { overflow-x: auto; }
 .bookings-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-.bookings-table th { text-align: left; padding: 13px 16px; font-size: var(--text-2xs); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--green-dark); background: var(--surface-tint); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.bookings-table th { text-align: left; padding: 12px 10px; font-size: var(--text-2xs); font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--green-dark); background: var(--surface-tint); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.bookings-table th:first-child, .bookings-table td:first-child { padding-left: 14px; }
+.bookings-table th:last-child, .bookings-table td:last-child { padding-right: 14px; }
 .bookings-table th.col-actions { text-align: right; }
-.bookings-table td { padding: 14px 16px; border-bottom: 1px solid var(--line); vertical-align: middle; color: var(--ink); }
+.bookings-table td { padding: 13px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; color: var(--ink); }
 .bookings-table tr:last-child td { border-bottom: 0; }
 .bookings-table tr:hover td { background: var(--surface-soft); }
+.bookings-table .col-ref, .bookings-table .col-booked-at, .bookings-table .col-date, .bookings-table .col-guests, .bookings-table .col-status, .bookings-table .col-actions { width: 1%; white-space: nowrap; }
+.bookings-table .col-date, .bookings-table .col-guests { font-variant-numeric: tabular-nums; }
+.bookings-table .col-guests { text-align: center; padding-inline: 8px; }
+.bookings-table .col-customer { width: 24%; min-width: 195px; padding-inline: 12px; }
+.bookings-table .col-package { min-width: 135px; }
+.bookings-table .col-status { padding-inline: 8px; }
+.bookings-table .col-actions { padding-left: 8px; }
+.bookings-table .btn-xs { min-height: 34px; padding: 5px 10px; }
 .ref-code { font-family: var(--font-mono); font-size: var(--text-xs); font-weight: 700; color: var(--green-dark); white-space: nowrap; }
 .booked-at-cell { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.customer-cell strong { display: block; font-size: var(--text-sm); font-weight: 600; color: var(--ink); }
-.customer-cell span { display: block; font-size: var(--text-xs); color: var(--muted); margin-top: 2px; }
-.status-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+.customer-cell strong { display: block; min-width: 170px; font-size: var(--text-sm); font-weight: 600; color: var(--ink); overflow-wrap: break-word; }
+.customer-cell span { display: block; font-size: var(--text-xs); color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.status-cell { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap; }
 .status-pill { display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; font-size: var(--text-2xs); font-weight: 700; text-transform: capitalize; }
+.bookings-table .status-pill { padding: 3px 8px; font-size: 12px; line-height: 1.25; }
 .status-pill-xs { padding: 2px 8px; font-size: 11px; }
 .status-pending { background: #fef0c7; color: #6e4a05; }
 .status-confirmed { background: #d6f0de; color: #124d29; }
 .status-completed { background: #d8e7fa; color: #143f75; }
 .status-cancelled { background: #fcdfd9; color: #822018; }
-.note-indicator-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--surface-tint); color: var(--green-dark); font-size: 11px; font-weight: 700; cursor: pointer; transition: border-color .15s, background .15s; }
+.note-indicator-btn { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border-soft); background: var(--surface-tint); color: var(--green-dark); font-size: 11px; font-weight: 700; cursor: pointer; transition: border-color .15s, background .15s; }
 .note-indicator-btn:hover { border-color: var(--green); background: var(--surface-tint-hover); }
 .note-indicator-btn svg { width: 12px; height: 12px; }
 .col-actions { text-align: right; white-space: nowrap; }
