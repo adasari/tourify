@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#173f35">
-  <title>Admin Dashboard | River &amp; Reed</title>
+  <title>Admin Dashboard | Jabili Boat Tourism</title>
   <link rel="icon" href="/assets/shared/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -139,40 +139,181 @@
 
         <!-- Panel 1: Bookings -->
         <section class="admin-panel" id="panel-bookings" role="tabpanel" aria-labelledby="tab-bookings" v-show="tab === 'bookings'">
-          <div class="panel-toolbar">
-            <div class="toolbar-group">
-              <div class="segmented" role="group" aria-label="Booking date range">
-                <button class="seg-btn" :class="{ 'is-active': bookingRange === '30d' }" type="button" :aria-pressed="String(bookingRange === '30d')" @click="setBookingRange('30d')">Last 30 Days</button>
-                <button class="seg-btn" :class="{ 'is-active': bookingRange === 'all' }" type="button" :aria-pressed="String(bookingRange === 'all')" @click="setBookingRange('all')">All Bookings</button>
-              </div>
-              <label class="inline-select">
-                <span class="sr-only">Filter by status</span>
-                <select id="booking-status-filter" v-model="bookingStatus" @change="loadBookings" aria-label="Filter by booking status">
-                  <option value="all">All statuses</option>
-                  <option value="pending">Pending</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="completed">Completed</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-              </label>
+          <div class="bookings-toolbar-single" ref="bookingsToolbar">
+            <div class="search-field bookings-search">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#search"></use></svg>
+              <input id="booking-search" type="search" v-model="bookingSearch" @input="onBookingSearchInput" @keydown.enter.prevent="applyBookingSearchNow" :placeholder="revealAll ? 'Search ref, guest, phone, package…' : 'Search reference, package, date…'" aria-label="Search bookings">
             </div>
-            <div class="toolbar-group toolbar-right">
-              <div class="search-field">
-                <svg aria-hidden="true"><use href="/assets/shared/icons.svg#search"></use></svg>
-                <input id="booking-search" type="search" v-model="bookingSearch" placeholder="Search reference, package, date…" aria-label="Search bookings">
+
+            <div class="filter-popover-wrap">
+              <div class="filter-trigger-group" :class="{ 'is-active': bookingRange !== 'all', 'is-open': activeFilterPopover === 'booked' }">
+                <button
+                  class="filter-trigger-btn"
+                  id="booked-filter-trigger"
+                  type="button"
+                  aria-haspopup="true"
+                  :aria-expanded="String(activeFilterPopover === 'booked')"
+                  @click.stop="toggleFilterPopover('booked')"
+                >
+                  <svg class="filter-trigger-icon" aria-hidden="true"><use href="/assets/shared/icons.svg#clock"></use></svg>
+                  <span class="filter-trigger-prefix">Booked:</span>
+                  <strong class="filter-trigger-value">{{ bookedFilterLabel }}</strong>
+                  <svg class="filter-trigger-caret" aria-hidden="true"><use href="/assets/shared/icons.svg#chevron"></use></svg>
+                </button>
+                <button
+                  v-if="bookingRange !== 'all'"
+                  class="filter-trigger-clear"
+                  id="clear-booked-filter"
+                  type="button"
+                  aria-label="Clear booked time filter"
+                  title="Clear booked time filter"
+                  @click.stop="clearBookingDateFilter"
+                >
+                  <svg aria-hidden="true"><use href="/assets/shared/icons.svg#x"></use></svg>
+                </button>
               </div>
-              <button class="button button-outline button-small" id="toggle-reveal-all" type="button" :aria-pressed="String(revealAll)" @click="toggleRevealAll">
-                <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (revealAll ? 'eye-off' : 'eye')"></use></svg>
-                <span>{{ revealAll ? 'Mask customer details' : 'Reveal all details' }}</span>
-              </button>
+
+              <div class="filter-popover" id="booked-filter-popover" v-if="activeFilterPopover === 'booked'" @click.stop>
+                <div class="filter-popover-head">
+                  <span class="filter-popover-title">Booked time</span>
+                  <button v-if="bookingRange !== 'all'" class="filter-reset-link" type="button" @click="clearBookingDateFilter">Reset</button>
+                </div>
+
+                <div class="popover-preset-grid popover-preset-grid-3" role="group" aria-label="Booked time quick presets">
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === 'all' }" type="button" @click="setBookingRange('all')">All time</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === 'today' }" type="button" @click="setBookingRange('today')">Today</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === '7d' }" type="button" @click="setBookingRange('7d')">Last 7 days</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === 'relative' && bookingLastValue === 15 && bookingLastUnit === 'min' }" type="button" @click="applyRelativePreset(15, 'min')">Last 15 min</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === 'relative' && bookingLastValue === 1 && bookingLastUnit === 'hr' }" type="button" @click="applyRelativePreset(1, 'hr')">Last 1 hr</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': bookingRange === 'relative' && bookingLastValue === 24 && bookingLastUnit === 'hr' }" type="button" @click="applyRelativePreset(24, 'hr')">Last 24 hr</button>
+                </div>
+
+                <div class="popover-divider"></div>
+
+                <div class="popover-custom-head">
+                  <span class="popover-section-label">Custom</span>
+                  <div class="segmented segmented-compact" role="group" aria-label="Custom booked time mode">
+                    <button class="seg-btn" :class="{ 'is-active': bookingDateFilterMode === 'relative' }" type="button" @click="bookingDateFilterMode = 'relative'">Last N</button>
+                    <button class="seg-btn" :class="{ 'is-active': bookingDateFilterMode === 'custom' }" type="button" @click="bookingDateFilterMode = 'custom'">Exact range</button>
+                  </div>
+                </div>
+
+                <form class="popover-relative-form" v-if="bookingDateFilterMode === 'relative'" @submit.prevent="applyRelativeFilter">
+                  <span class="relative-window-label">Last</span>
+                  <input id="booking-last-value" type="number" min="1" max="10000" step="1" v-model.number="bookingLastValue" aria-label="Duration amount" required>
+                  <select id="booking-last-unit" v-model="bookingLastUnit" aria-label="Duration unit">
+                    <option value="min">min</option>
+                    <option value="hr">hr</option>
+                    <option value="day">day</option>
+                  </select>
+                  <button class="button btn-xs" id="apply-relative-filter" type="submit">Apply</button>
+                </form>
+
+                <form class="popover-range-form" v-else @submit.prevent="applyCustomDateFilter">
+                  <label class="popover-date-field">
+                    <span>From (date &amp; minute)</span>
+                    <input id="booking-from-datetime" type="datetime-local" step="60" v-model="bookingFromLocal">
+                  </label>
+                  <label class="popover-date-field">
+                    <span>To (date &amp; minute)</span>
+                    <input id="booking-to-datetime" type="datetime-local" step="60" v-model="bookingToLocal">
+                  </label>
+                  <div class="popover-form-footer">
+                    <span class="date-filter-error" role="alert" v-if="bookingDateFilterError">{{ bookingDateFilterError }}</span>
+                    <button class="button btn-xs" id="apply-custom-date-filter" type="submit">Apply</button>
+                  </div>
+                </form>
+                <p class="date-filter-error" role="alert" v-if="bookingDateFilterMode === 'relative' && bookingDateFilterError">{{ bookingDateFilterError }}</p>
+              </div>
             </div>
+
+            <div class="filter-popover-wrap">
+              <div class="filter-trigger-group" :class="{ 'is-active': tripRange !== 'all', 'is-open': activeFilterPopover === 'trip' }">
+                <button
+                  class="filter-trigger-btn"
+                  id="trip-filter-trigger"
+                  type="button"
+                  aria-haspopup="true"
+                  :aria-expanded="String(activeFilterPopover === 'trip')"
+                  @click.stop="toggleFilterPopover('trip')"
+                >
+                  <svg class="filter-trigger-icon" aria-hidden="true"><use href="/assets/shared/icons.svg#calendar"></use></svg>
+                  <span class="filter-trigger-prefix">{{ settings.features.bookingDateLabel || 'Trip date' }}:</span>
+                  <strong class="filter-trigger-value">{{ tripFilterLabel }}</strong>
+                  <svg class="filter-trigger-caret" aria-hidden="true"><use href="/assets/shared/icons.svg#chevron"></use></svg>
+                </button>
+                <button
+                  v-if="tripRange !== 'all'"
+                  class="filter-trigger-clear"
+                  id="clear-trip-filter"
+                  type="button"
+                  aria-label="Clear trip date filter"
+                  title="Clear trip date filter"
+                  @click.stop="clearTripDateFilter"
+                >
+                  <svg aria-hidden="true"><use href="/assets/shared/icons.svg#x"></use></svg>
+                </button>
+              </div>
+
+              <div class="filter-popover filter-popover-right" id="trip-filter-popover" v-if="activeFilterPopover === 'trip'" @click.stop>
+                <div class="filter-popover-head">
+                  <span class="filter-popover-title">{{ settings.features.bookingDateLabel || 'Trip date' }}</span>
+                  <button v-if="tripRange !== 'all'" class="filter-reset-link" type="button" @click="clearTripDateFilter">Reset</button>
+                </div>
+
+                <div class="popover-preset-grid popover-preset-grid-2" role="group" aria-label="Trip date quick presets">
+                  <button class="popover-preset-btn" :class="{ 'is-active': tripRange === 'all' }" type="button" @click="setTripRange('all')">All dates</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': tripRange === 'today' }" type="button" @click="setTripRange('today')">Today</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': tripRange === 'tomorrow' }" type="button" @click="setTripRange('tomorrow')">Tomorrow</button>
+                  <button class="popover-preset-btn" :class="{ 'is-active': tripRange === 'week' }" type="button" @click="setTripRange('week')">This week</button>
+                </div>
+
+                <div class="popover-divider"></div>
+
+                <span class="popover-section-label">Custom date range</span>
+                <form class="popover-range-form" @submit.prevent="applyCustomTripDateFilter">
+                  <div class="popover-date-pair">
+                    <label class="popover-date-field">
+                      <span>From</span>
+                      <input id="trip-from-date" type="date" v-model="tripFromDate">
+                    </label>
+                    <label class="popover-date-field">
+                      <span>To</span>
+                      <input id="trip-to-date" type="date" v-model="tripToDate">
+                    </label>
+                  </div>
+                  <div class="popover-form-footer">
+                    <span class="date-filter-error" role="alert" v-if="tripDateFilterError">{{ tripDateFilterError }}</span>
+                    <button class="button btn-xs" id="apply-custom-trip-filter" type="submit">Apply</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <label class="inline-select bookings-status-select">
+              <span class="sr-only">Filter by status</span>
+              <select id="booking-status-filter" v-model="bookingStatus" @change="onBookingStatusChange" aria-label="Filter by booking status">
+                <option value="all">All statuses</option>
+                <option value="pending">Pending</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </label>
+
+            <button v-if="activeBookingFilterCount >= 2" class="filter-reset-all-btn" id="clear-all-booking-filters" type="button" @click="clearAllBookingFilters">Reset</button>
+
+            <button class="button button-outline button-small bookings-reveal-btn" id="toggle-reveal-all" type="button" :aria-pressed="String(revealAll)" @click="toggleRevealAll">
+              <svg aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (revealAll ? 'eye-off' : 'eye')"></use></svg>
+              <span>{{ revealAll ? 'Mask details' : 'Reveal all' }}</span>
+            </button>
           </div>
 
           <div class="privacy-bar" :class="{ 'is-revealed': revealAll }" id="privacy-bar">
             <svg aria-hidden="true"><use href="/assets/shared/icons.svg#lock"></use></svg>
             <span id="privacy-bar-text">{{ revealAll
-              ? 'Customer details are currently visible in the table. Click “Mask customer details” when finished.'
-              : 'Customer names, phone numbers, and emails are masked by default for privacy. Open a booking or click “Reveal all details” to inspect unmasked details.'
+              ? 'Customer details are currently visible in the table. Click “Mask details” when finished.'
+              : 'Customer names, phone numbers, and emails are masked by default for privacy. Open a booking or click “Reveal all” to inspect unmasked details.'
             }}</span>
           </div>
 
@@ -182,6 +323,7 @@
                 <thead>
                   <tr>
                     <th>Reference</th>
+                    <th>Booked at</th>
                     <th>Customer</th>
                     <th>Package</th>
                     <th>{{ settings.features.bookingDateLabel || 'Date' }}</th>
@@ -191,8 +333,9 @@
                   </tr>
                 </thead>
                 <tbody id="bookings-tbody">
-                  <tr v-for="b in filteredBookings" :key="b.id">
+                  <tr v-for="b in bookings" :key="b.id">
                     <td><span class="ref-code">{{ b.reference }}</span></td>
+                    <td class="booked-at-cell" :title="b.createdAt">{{ formatDateTime(b.createdAt) }}</td>
                     <td class="customer-cell">
                       <strong>{{ b.customerName }}</strong>
                       <span>{{ b.customerPhone }}</span>
@@ -201,7 +344,22 @@
                     <td>{{ b.packageName }}</td>
                     <td>{{ b.travelDate }}</td>
                     <td>{{ b.guests }}</td>
-                    <td><span :class="['status-pill', 'status-' + b.status]">{{ b.status }}</span></td>
+                    <td>
+                      <div class="status-cell">
+                        <span :class="['status-pill', 'status-' + b.status]">{{ b.status }}</span>
+                        <button
+                          v-if="b.adminNoteCount > 0"
+                          class="note-indicator-btn"
+                          type="button"
+                          :title="b.latestAdminNote"
+                          :aria-label="b.adminNoteCount + (b.adminNoteCount === 1 ? ' admin note' : ' admin notes') + ' — open booking details'"
+                          @click="openBooking(b.id)"
+                        >
+                          <svg aria-hidden="true"><use href="/assets/shared/icons.svg#message"></use></svg>
+                          <span>{{ b.adminNoteCount }}</span>
+                        </button>
+                      </div>
+                    </td>
                     <td class="col-actions">
                       <div class="row-actions">
                         <button class="button button-outline btn-xs" type="button" @click="openBooking(b.id)">
@@ -217,8 +375,39 @@
                 </tbody>
               </table>
             </div>
-            <div class="empty-state" id="bookings-empty" v-if="filteredBookings.length === 0">
+            <div class="empty-state" id="bookings-empty" v-if="bookings.length === 0">
               <p>No bookings match this view yet.</p>
+            </div>
+            <div class="table-pagination" id="bookings-pagination" v-if="bookingPagination.total > 0">
+              <div class="pagination-meta">
+                <span class="pagination-summary" id="bookings-pagination-summary">
+                  Showing {{ bookingRangeStart }}–{{ bookingRangeEnd }} of {{ bookingPagination.total }} {{ bookingPagination.total === 1 ? 'booking' : 'bookings' }}
+                </span>
+                <label class="page-size-select">
+                  <span>Rows</span>
+                  <select id="booking-page-size" v-model.number="bookingPageSize" @change="onBookingPageSizeChange" aria-label="Rows per page">
+                    <option :value="10">10</option>
+                    <option :value="20">20</option>
+                    <option :value="25">25</option>
+                    <option :value="50">50</option>
+                  </select>
+                </label>
+              </div>
+              <nav class="pagination-controls" aria-label="Bookings pages">
+                <button class="page-btn" id="bookings-prev-page" type="button" :disabled="bookingPage <= 1" @click="goToBookingPage(bookingPage - 1)">‹ Prev</button>
+                <template v-for="(item, idx) in bookingPageItems" :key="'pg-' + idx + '-' + item">
+                  <span v-if="item === '…'" class="page-ellipsis" aria-hidden="true">…</span>
+                  <button
+                    v-else
+                    class="page-btn"
+                    :class="{ 'is-active': item === bookingPage }"
+                    type="button"
+                    :aria-current="item === bookingPage ? 'page' : undefined"
+                    @click="goToBookingPage(item)"
+                  >{{ item }}</button>
+                </template>
+                <button class="page-btn" id="bookings-next-page" type="button" :disabled="bookingPage >= bookingPagination.totalPages" @click="goToBookingPage(bookingPage + 1)">Next ›</button>
+              </nav>
             </div>
           </div>
         </section>
@@ -960,24 +1149,95 @@
         </div>
 
         <section class="detail-box detail-notes-box">
-          <p class="eyebrow">SPECIAL NOTES</p>
-          <p id="detail-notes">{{ activeBooking.notes || 'No special notes provided.' }}</p>
+          <p class="eyebrow">CUSTOMER NOTES</p>
+          <p id="detail-notes">{{ activeBooking.notes || 'No customer notes provided.' }}</p>
         </section>
 
-        <div class="modal-footer-bar">
-          <div class="status-updater">
-            <label for="detail-status-select" class="sr-only">Booking status</label>
-            <select id="detail-status-select" v-model="activeBookingStatus">
-              <option value="pending">Pending</option>
-              <option value="confirmed">Confirmed</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-            <button class="button button-small" id="save-booking-status" type="button" @click="saveBookingStatus">Update status</button>
+        <section class="detail-box detail-activity-box">
+          <div class="activity-composer-head">
+            <p class="eyebrow">STATUS &amp; INTERNAL NOTES</p>
+            <span class="activity-status-preview" v-if="activeBookingStatus !== activeBooking.status">
+              <span :class="['status-pill', 'status-pill-xs', 'status-' + activeBooking.status]">{{ activeBooking.status }}</span>
+              <span aria-hidden="true">→</span>
+              <span :class="['status-pill', 'status-pill-xs', 'status-' + activeBookingStatus]">{{ activeBookingStatus }}</span>
+            </span>
           </div>
+
+          <div class="activity-composer-row">
+            <label class="activity-status-field">
+              <span>Booking status</span>
+              <select id="detail-status-select" v-model="activeBookingStatus">
+                <option value="pending">Pending</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="quick-note-chips" role="group" aria-label="Quick admin note starters">
+            <button
+              v-for="chip in quickAdminNotes"
+              :key="chip"
+              class="quick-note-chip"
+              type="button"
+              @click="appendQuickAdminNote(chip)"
+            >+ {{ chip }}</button>
+          </div>
+
+          <label class="activity-note-field">
+            <span class="sr-only">Internal admin note</span>
+            <textarea
+              ref="adminNoteInput"
+              id="detail-admin-note"
+              rows="2"
+              maxlength="1000"
+              v-model="activeBookingNote"
+              @keydown.meta.enter.prevent="saveBookingStatus"
+              @keydown.ctrl.enter.prevent="saveBookingStatus"
+              placeholder="Add an internal note (e.g. advance payment received, boat/driver assigned, follow-up call)…"
+            ></textarea>
+          </label>
+
+          <div class="activity-composer-actions">
+            <span class="activity-note-hint">Visible to admins only · {{ activeBookingNote.length }}/1000</span>
+            <button
+              class="button button-small"
+              id="save-booking-status"
+              type="button"
+              :disabled="!canSaveBookingUpdate || bookingUpdateSaving"
+              @click="saveBookingStatus"
+            >{{ bookingUpdateSaving ? 'Saving…' : bookingUpdateButtonLabel }}</button>
+          </div>
+
+          <div class="activity-timeline-wrap">
+            <div class="activity-timeline-head">
+              <span class="activity-timeline-title">Activity &amp; Notes</span>
+              <span class="activity-count-badge" v-if="activeBookingActivities.length">{{ activeBookingActivities.length }}</span>
+            </div>
+            <ul class="activity-timeline" id="booking-activity-list" v-if="activeBookingActivities.length">
+              <li class="activity-item" v-for="act in activeBookingActivities" :key="act.id">
+                <div class="activity-item-meta">
+                  <span class="activity-author">{{ act.author || 'admin' }}</span>
+                  <span class="activity-dot" aria-hidden="true">·</span>
+                  <time class="activity-time" :datetime="act.createdAt">{{ formatDateTime(act.createdAt) }}</time>
+                </div>
+                <div class="activity-transition" v-if="act.previousStatus && act.newStatus">
+                  <span :class="['status-pill', 'status-pill-xs', 'status-' + act.previousStatus]">{{ act.previousStatus }}</span>
+                  <span class="activity-arrow" aria-hidden="true">→</span>
+                  <span :class="['status-pill', 'status-pill-xs', 'status-' + act.newStatus]">{{ act.newStatus }}</span>
+                </div>
+                <p class="activity-note-text" v-if="act.note">{{ act.note }}</p>
+              </li>
+            </ul>
+            <p class="activity-empty" id="booking-activity-empty" v-else>No status updates or internal notes recorded yet.</p>
+          </div>
+        </section>
+
+        <div class="modal-footer-bar modal-footer-danger-only">
           <button class="button button-small btn-danger" id="delete-booking-btn" type="button" @click="deleteBooking(activeBooking)">
             <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
-            <span>Delete</span>
+            <span>Delete booking</span>
           </button>
         </div>
       </template>

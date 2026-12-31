@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -617,4 +618,213 @@ func TestPackageItineraryPersistenceAndMigration(t *testing.T) {
 		t.Fatalf("expected empty default itinerary fields on legacy rows, got %+v", pkgs[0])
 	}
 }
+
+func TestListBookingsPagePaginationDateAndTripFilters(t *testing.T) {
+	st := openTestStore(t)
+	now := time.Now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	seedRow := func(name, phone, email, pkg, travelDate, status string, createdAt time.Time) *model.Booking {
+		t.Helper()
+		b, err := st.CreateBooking(model.BookingInput{
+			CustomerName:  name,
+			CustomerPhone: phone,
+			CustomerEmail: email,
+			PackageID:     "help",
+			TravelDate:    travelDate,
+			Guests:        2,
+		})
+		if err != nil {
+			t.Fatalf("CreateBooking %s: %v", name, err)
+		}
+		if _, err := st.db.Exec(
+			`UPDATE bookings SET package_name = ?, status = ?, created_at = ? WHERE id = ?`,
+			pkg, status, createdAt.UTC().Format(time.RFC3339), b.ID,
+		); err != nil {
+			t.Fatalf("backdate booking %s: %v", name, err)
+		}
+		return b
+	}
+
+	bRecent := seedRow("Ananya Rao", "+91 90001 11111", "ananya@example.com", "Sunset Cruise", today.AddDate(0, 0, 1).Format("2006-01-02"), "pending", now.Add(-10*time.Minute))
+	bTwoHr := seedRow("Bharat Kumar", "+91 90002 22222", "bharat@example.com", "Village Ride", today.Format("2006-01-02"), "confirmed", now.Add(-90*time.Minute))
+	bThreeDay := seedRow("Chitra Devi", "+91 90003 33333", "chitra@example.com", "Sunrise Boat", today.AddDate(0, 0, 4).Format("2006-01-02"), "pending", now.Add(-72*time.Hour))
+	_ = seedRow("Deepak Nair", "+91 90004 44444", "deepak@example.com", "Lambasingi 3-Day", today.AddDate(0, 0, 20).Format("2006-01-02"), "completed", now.Add(-15*24*time.Hour))
+	bEarlyBird := seedRow("Esha Verma", "+91 90005 55555", "esha@example.com", "Papikondalu Express", today.AddDate(0, 0, 1).Format("2006-01-02"), "confirmed", now.Add(-45*24*time.Hour))
+
+	// 1. Pagination + clamping on range=all
+	p1, err := st.ListBookingsPage(model.BookingQuery{Range: "all", Page: 1, PageSize: 2})
+	if err != nil {
+		t.Fatalf("ListBookingsPage p1: %v", err)
+	}
+	if p1.Total != 5 || p1.TotalPages != 3 || p1.Page != 1 || len(p1.Bookings) != 2 {
+		t.Fatalf("unexpected page 1 metadata: %+v", p1)
+	}
+	if p1.Bookings[0].ID != bRecent.ID || p1.Bookings[1].ID != bTwoHr.ID {
+		t.Fatalf("expected newest-first order, got %d, %d", p1.Bookings[0].ID, p1.Bookings[1].ID)
+	}
+	pClamped, err := st.ListBookingsPage(model.BookingQuery{Range: "all", Page: 99, PageSize: 2})
+	if err != nil || pClamped.Page != 3 || len(pClamped.Bookings) != 1 || pClamped.Bookings[0].ID != bEarlyBird.ID {
+		t.Fatalf("expected clamped last page 3 with oldest booking, got %+v err=%v", pClamped, err)
+	}
+
+	// 2. Booked relative filters: 30 min, 2 hr, 5 day
+	rMin, err := st.ListBookingsPage(model.BookingQuery{Range: "relative", LastValue: 30, LastUnit: "min"})
+	if err != nil || rMin.Total != 1 || rMin.Bookings[0].ID != bRecent.ID {
+		t.Fatalf("expected 1 booking in last 30 min, got %+v err=%v", rMin, err)
+	}
+	rHr, err := st.ListBookingsPage(model.BookingQuery{Range: "relative", LastValue: 2, LastUnit: "hr"})
+	if err != nil || rHr.Total != 2 {
+		t.Fatalf("expected 2 bookings in last 2 hr, got %+v err=%v", rHr, err)
+	}
+	rDay, err := st.ListBookingsPage(model.BookingQuery{Range: "relative", LastValue: 5, LastUnit: "day"})
+	if err != nil || rDay.Total != 3 || rDay.Bookings[2].ID != bThreeDay.ID {
+		t.Fatalf("expected 3 bookings in last 5 days, got %+v err=%v", rDay, err)
+	}
+
+	// 3. Booked 7d vs 30d vs custom minute-precision range
+	r7, _ := st.ListBookingsPage(model.BookingQuery{Range: "7d"})
+	if r7.Total != 3 {
+		t.Fatalf("expected 3 bookings in 7d, got %d", r7.Total)
+	}
+	r30, _ := st.ListBookingsPage(model.BookingQuery{Range: "30d"})
+	if r30.Total != 4 {
+		t.Fatalf("expected 4 bookings in 30d, got %d", r30.Total)
+	}
+	rCustom, err := st.ListBookingsPage(model.BookingQuery{
+		Range: "custom",
+		From:  now.Add(-2 * time.Hour).Format(time.RFC3339),
+		To:    now.Add(-30 * time.Minute).Format(time.RFC3339),
+	})
+	if err != nil || rCustom.Total != 1 || rCustom.Bookings[0].ID != bTwoHr.ID {
+		t.Fatalf("expected exact 1 booking in custom minute window, got %+v err=%v", rCustom, err)
+	}
+
+	// 4. Trip date (travel_date) filters: tomorrow (includes >30d early-bird!), today, week, custom, and composed with Booked=relative
+	tTomorrow, err := st.ListBookingsPage(model.BookingQuery{TripRange: "tomorrow"})
+	if err != nil || tTomorrow.Total != 2 {
+		t.Fatalf("expected 2 bookings for tomorrow trip date (incl. early-bird), got %+v err=%v", tTomorrow, err)
+	}
+	tTomorrowRecent, err := st.ListBookingsPage(model.BookingQuery{Range: "relative", LastValue: 30, LastUnit: "min", TripRange: "tomorrow"})
+	if err != nil || tTomorrowRecent.Total != 1 || tTomorrowRecent.Bookings[0].ID != bRecent.ID {
+		t.Fatalf("expected 1 booking combining booked<=30min AND trip=tomorrow, got %+v err=%v", tTomorrowRecent, err)
+	}
+	tToday, _ := st.ListBookingsPage(model.BookingQuery{TripRange: "today"})
+	if tToday.Total != 1 || tToday.Bookings[0].ID != bTwoHr.ID {
+		t.Fatalf("expected 1 trip departing today, got %+v", tToday)
+	}
+	tWeek, _ := st.ListBookingsPage(model.BookingQuery{TripRange: "week"})
+	if tWeek.Total != 4 {
+		t.Fatalf("expected 4 trips departing within this week (today..+6d), got %d", tWeek.Total)
+	}
+	tCustom, _ := st.ListBookingsPage(model.BookingQuery{
+		TripRange: "custom",
+		TripFrom:  today.AddDate(0, 0, 15).Format("2006-01-02"),
+		TripTo:    today.AddDate(0, 0, 25).Format("2006-01-02"),
+	})
+	if tCustom.Total != 1 || tCustom.Bookings[0].PackageName != "Lambasingi 3-Day" {
+		t.Fatalf("expected 1 trip in custom trip date range, got %+v", tCustom)
+	}
+
+	// 5. Masked search must NOT match customer PII, while unmasked search DOES
+	maskedPhone, _ := st.ListBookingsPage(model.BookingQuery{Range: "all", Search: "90001 11111", SearchMasked: true})
+	if maskedPhone.Total != 0 {
+		t.Fatalf("masked search leaked customer phone match: %+v", maskedPhone)
+	}
+	unmaskedPhone, _ := st.ListBookingsPage(model.BookingQuery{Range: "all", Search: "90001 11111", SearchMasked: false})
+	if unmaskedPhone.Total != 1 || unmaskedPhone.Bookings[0].ID != bRecent.ID {
+		t.Fatalf("unmasked search failed to match phone: %+v", unmaskedPhone)
+	}
+	maskedPkg, _ := st.ListBookingsPage(model.BookingQuery{Range: "all", Search: "sunset", SearchMasked: true})
+	if maskedPkg.Total != 1 || maskedPkg.Bookings[0].ID != bRecent.ID {
+		t.Fatalf("masked search failed to match package name: %+v", maskedPkg)
+	}
+}
+
+func TestUpdateBookingActivityLogAndCascadeDelete(t *testing.T) {
+	st := openTestStore(t)
+
+	b, err := st.CreateBooking(model.BookingInput{
+		CustomerName:  "Priya Sharma",
+		CustomerPhone: "+91 98765 11111",
+		PackageID:     "help",
+		TravelDate:    "2026-12-31",
+		Guests:        4,
+		Notes:         "Need vegetarian lunch",
+	})
+	if err != nil {
+		t.Fatalf("CreateBooking: %v", err)
+	}
+
+	// 1. Note-only update keeps status pending and records activity with empty status transition
+	u1, err := st.UpdateBooking(b.ID, "pending", "Called guest, waiting for UPI advance.", "anildasari")
+	if err != nil {
+		t.Fatalf("UpdateBooking note-only: %v", err)
+	}
+	if u1.Status != "pending" || u1.AdminNoteCount != 1 || u1.LatestAdminNote != "Called guest, waiting for UPI advance." || len(u1.Activities) != 1 {
+		t.Fatalf("unexpected note-only result: %+v", u1)
+	}
+	if u1.Activities[0].PreviousStatus != "" || u1.Activities[0].NewStatus != "" || u1.Activities[0].Author != "anildasari" {
+		t.Fatalf("unexpected note-only activity: %+v", u1.Activities[0])
+	}
+
+	// 2. Combined status + note update
+	u2, err := st.UpdateBooking(b.ID, "confirmed", "Advance received via UPI. Assigned Boat #2.", "anildasari")
+	if err != nil {
+		t.Fatalf("UpdateBooking status+note: %v", err)
+	}
+	if u2.Status != "confirmed" || u2.AdminNoteCount != 2 || u2.LatestAdminNote != "Advance received via UPI. Assigned Boat #2." || len(u2.Activities) != 2 {
+		t.Fatalf("unexpected status+note result: %+v", u2)
+	}
+	// Newest activity first
+	if u2.Activities[0].PreviousStatus != "pending" || u2.Activities[0].NewStatus != "confirmed" || u2.Activities[0].Note != "Advance received via UPI. Assigned Boat #2." {
+		t.Fatalf("expected newest activity first with transition pending->confirmed, got %+v", u2.Activities[0])
+	}
+
+	// 3. Status-only update records transition without inflating note count or clobbering latest note
+	u3, err := st.UpdateBooking(b.ID, "completed", "", "desk")
+	if err != nil {
+		t.Fatalf("UpdateBooking status-only: %v", err)
+	}
+	if u3.Status != "completed" || u3.AdminNoteCount != 2 || u3.LatestAdminNote != "Advance received via UPI. Assigned Boat #2." || len(u3.Activities) != 3 {
+		t.Fatalf("unexpected status-only result: %+v", u3)
+	}
+	if u3.Activities[0].PreviousStatus != "confirmed" || u3.Activities[0].NewStatus != "completed" || u3.Activities[0].Note != "" || u3.Activities[0].Author != "desk" {
+		t.Fatalf("unexpected status-only activity: %+v", u3.Activities[0])
+	}
+
+	// 4. ListBookingsPage returns AdminNoteCount and LatestAdminNote summary fields
+	page, err := st.ListBookingsPage(model.BookingQuery{Range: "all", Page: 1, PageSize: 20})
+	if err != nil || len(page.Bookings) != 1 {
+		t.Fatalf("ListBookingsPage: %+v err=%v", page, err)
+	}
+	if page.Bookings[0].AdminNoteCount != 2 || page.Bookings[0].LatestAdminNote != "Advance received via UPI. Assigned Boat #2." {
+		t.Fatalf("expected summary note fields on ListBookingsPage, got %+v", page.Bookings[0])
+	}
+
+	// 5. No-op update (same status + blank note) does not append duplicate activity
+	u4, err := st.UpdateBooking(b.ID, "completed", "   ", "anildasari")
+	if err != nil || len(u4.Activities) != 3 {
+		t.Fatalf("expected idempotent no-op with 3 activities, got len=%d err=%v", len(u4.Activities), err)
+	}
+
+	// 6. Reject overlong admin note (> 1000 runes)
+	longNote := strings.Repeat("a", model.MaxAdminNoteLength+1)
+	if _, err := st.UpdateBooking(b.ID, "completed", longNote, "anildasari"); err == nil {
+		t.Fatalf("expected error for overlong admin note")
+	}
+
+	// 7. Deleting booking cascades and removes booking_activities rows
+	if err := st.DeleteBooking(b.ID); err != nil {
+		t.Fatalf("DeleteBooking: %v", err)
+	}
+	var remaining int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM booking_activities WHERE booking_id = ?`, b.ID).Scan(&remaining); err != nil {
+		t.Fatalf("count remaining activities: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("expected cascade delete of booking_activities, got %d remaining", remaining)
+	}
+}
+
 

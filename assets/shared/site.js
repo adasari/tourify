@@ -73,7 +73,13 @@ const PublicSiteApp = {
         const data = await publishedConfig();
         config.value = data;
         applySiteTheme(data.theme);
-        document.title = `${data.business.region} | ${data.business.name}`;
+        const bizName = String(data.business.name || "").trim();
+        const bizRegion = String(data.business.region || "").trim();
+        if (bizName && bizRegion) {
+          document.title = `${bizName} | ${bizRegion}`;
+        } else if (bizName) {
+          document.title = bizName;
+        }
         const metaDesc = document.querySelector('meta[name="description"]');
         if (metaDesc && data.business.description) {
           metaDesc.setAttribute("content", data.business.description);

@@ -520,11 +520,25 @@ func (s *FallbackStore) ListBookings(rangeFilter, statusFilter string) ([]model.
 	return s.next.ListBookings(rangeFilter, statusFilter)
 }
 
+func (s *FallbackStore) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
+	if s.next == nil {
+		return nil, model.ErrStoreUnavailable
+	}
+	return s.next.ListBookingsPage(query)
+}
+
 func (s *FallbackStore) GetBookingByID(id int64) (*model.Booking, error) {
 	if s.next == nil {
 		return nil, model.ErrStoreUnavailable
 	}
 	return s.next.GetBookingByID(id)
+}
+
+func (s *FallbackStore) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
+	if s.next == nil {
+		return nil, model.ErrStoreUnavailable
+	}
+	return s.next.UpdateBooking(id, status, note, author)
 }
 
 func (s *FallbackStore) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {

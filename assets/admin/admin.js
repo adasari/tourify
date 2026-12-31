@@ -57,6 +57,84 @@ const TABS = [
   { id: "settings", label: "Settings", icon: "settings" }
 ];
 
+const QUICK_ADMIN_NOTES = [
+  "Advance paid",
+  "Called — no answer",
+  "WhatsApp sent",
+  "Boat / driver assigned",
+  "Customer requested change"
+];
+
+function shortDateTimeLabel(val) {
+  const raw = String(val || "").trim();
+  if (!raw) return "";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.replace("T", " ");
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function shortDateLabel(val) {
+  const raw = String(val || "").trim();
+  if (!raw) return "";
+  const parts = raw.split("-").map(Number);
+  if (parts.length === 3 && parts.every(Number.isFinite)) {
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
+  return raw;
+}
+
+function localISODate(offsetDays = 0) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function localStartOfTodayISO() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.toISOString();
+}
+
+function localDateTimeToISO(value, endOfMinute = false) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return "";
+  if (endOfMinute) {
+    d.setSeconds(59, 999);
+  } else {
+    d.setSeconds(0, 0);
+  }
+  return d.toISOString();
+}
+
+function buildPageItems(current, total) {
+  if (total <= 1) return [1];
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages = [1];
+  let start = Math.max(2, current - 1);
+  let end = Math.min(total - 1, current + 1);
+  if (current <= 3) {
+    start = 2;
+    end = 4;
+  } else if (current >= total - 2) {
+    start = total - 3;
+    end = total - 1;
+  }
+  if (start > 2) pages.push("…");
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push("…");
+  pages.push(total);
+  return pages;
+}
+
 function emptyBusiness() {
   return {
     name: "", village: "", region: "", tagline: "", description: "",
@@ -171,13 +249,32 @@ createApp({
       loginBusy: false,
 
       // Bookings
-      bookingRange: "30d",
+      quickAdminNotes: QUICK_ADMIN_NOTES,
+      activeFilterPopover: "",
+      bookingRange: "all",
+      bookingDateFilterMode: "relative",
+      bookingLastValue: 30,
+      bookingLastUnit: "min",
+      bookingFromLocal: "",
+      bookingToLocal: "",
+      bookingDateFilterError: "",
+      tripRange: "all",
+      tripFromDate: "",
+      tripToDate: "",
+      tripDateFilterError: "",
       bookingStatus: "all",
       bookingSearch: "",
+      bookingSearchTimer: 0,
+      bookingPage: 1,
+      bookingPageSize: 20,
+      bookingPagination: { page: 1, pageSize: 20, total: 0, totalPages: 1 },
+      bookingLoadSeq: 0,
       revealAll: false,
       bookings: [],
       activeBooking: null,
       activeBookingStatus: "pending",
+      activeBookingNote: "",
+      bookingUpdateSaving: false,
 
       // Packages & modal
       packages: [],
@@ -262,14 +359,79 @@ createApp({
       return labels;
     },
 
-    filteredBookings() {
-      const q = this.bookingSearch.trim().toLowerCase();
-      if (!q) return this.bookings;
-      return this.bookings.filter(b =>
-        [b.reference, b.customerName, b.customerPhone, b.customerEmail, b.packageName, b.travelDate, b.status]
-          .filter(Boolean)
-          .some(val => String(val).toLowerCase().includes(q))
-      );
+    bookingRangeStart() {
+      if (!this.bookingPagination.total || this.bookings.length === 0) return 0;
+      return (this.bookingPagination.page - 1) * this.bookingPagination.pageSize + 1;
+    },
+
+    bookingRangeEnd() {
+      if (!this.bookingPagination.total || this.bookings.length === 0) return 0;
+      return Math.min(this.bookingPagination.total, this.bookingRangeStart + this.bookings.length - 1);
+    },
+
+    bookingPageItems() {
+      return buildPageItems(this.bookingPage, this.bookingPagination.totalPages || 1);
+    },
+
+    bookedFilterLabel() {
+      if (this.bookingRange === "today") return "Today";
+      if (this.bookingRange === "7d") return "Last 7d";
+      if (this.bookingRange === "relative") {
+        const unit = this.bookingLastUnit === "min" ? "min" : this.bookingLastUnit === "day" ? (this.bookingLastValue === 1 ? "day" : "d") : "hr";
+        return `Last ${this.bookingLastValue} ${unit}`;
+      }
+      if (this.bookingRange === "custom") {
+        const from = shortDateTimeLabel(this.bookingFromLocal);
+        const to = shortDateTimeLabel(this.bookingToLocal);
+        if (from && to) return `${from} – ${to}`;
+        if (from) return `Since ${from}`;
+        if (to) return `Until ${to}`;
+        return "Custom";
+      }
+      return "All";
+    },
+
+    tripFilterLabel() {
+      if (this.tripRange === "today") return "Today";
+      if (this.tripRange === "tomorrow") return "Tomorrow";
+      if (this.tripRange === "week") return "This week";
+      if (this.tripRange === "custom") {
+        const from = shortDateLabel(this.tripFromDate);
+        const to = shortDateLabel(this.tripToDate);
+        if (from && to) return from === to ? from : `${from} – ${to}`;
+        if (from) return `From ${from}`;
+        if (to) return `Until ${to}`;
+        return "Custom";
+      }
+      return "All";
+    },
+
+    activeBookingFilterCount() {
+      let n = 0;
+      if (this.bookingRange !== "all") n++;
+      if (this.tripRange !== "all") n++;
+      if (this.bookingStatus !== "all") n++;
+      if (this.bookingSearch.trim() !== "") n++;
+      return n;
+    },
+
+    activeBookingActivities() {
+      return Array.isArray(this.activeBooking?.activities) ? this.activeBooking.activities : [];
+    },
+
+    canSaveBookingUpdate() {
+      if (!this.activeBooking) return false;
+      return this.activeBookingStatus !== this.activeBooking.status || this.activeBookingNote.trim() !== "";
+    },
+
+    bookingUpdateButtonLabel() {
+      if (!this.activeBooking) return "Save update";
+      const statusChanged = this.activeBookingStatus !== this.activeBooking.status;
+      const hasNote = this.activeBookingNote.trim() !== "";
+      if (statusChanged && hasNote) return "Update status & add note";
+      if (statusChanged) return "Update status";
+      if (hasNote) return "Add note";
+      return "Save update";
     },
 
     bookingQuickLinks() {
@@ -310,6 +472,17 @@ createApp({
   },
 
   async mounted() {
+    this._onDocClick = () => {
+      if (this.activeFilterPopover) this.activeFilterPopover = "";
+    };
+    this._onDocKeydown = (e) => {
+      if (e.key === "Escape" && this.activeFilterPopover) {
+        this.activeFilterPopover = "";
+      }
+    };
+    document.addEventListener("click", this._onDocClick);
+    document.addEventListener("keydown", this._onDocKeydown);
+
     onUnauthorized(() => {
       this.user = null;
       this.revealAll = false;
@@ -331,6 +504,11 @@ createApp({
         await Promise.all([this.refreshDashboardStats(), this.switchTab("bookings")]);
       }
     } catch { /* stay on login view */ }
+  },
+
+  beforeUnmount() {
+    if (this._onDocClick) document.removeEventListener("click", this._onDocClick);
+    if (this._onDocKeydown) document.removeEventListener("keydown", this._onDocKeydown);
   },
 
   methods: {
@@ -444,31 +622,222 @@ createApp({
     /* ==================== BOOKINGS ==================== */
 
     async loadBookings() {
+      const seq = ++this.bookingLoadSeq;
       const params = new URLSearchParams({
         range: this.bookingRange,
+        tripRange: this.tripRange,
         status: this.bookingStatus,
-        reveal: this.revealAll ? "1" : "0"
+        reveal: this.revealAll ? "1" : "0",
+        page: String(this.bookingPage),
+        pageSize: String(this.bookingPageSize)
       });
+      const q = this.bookingSearch.trim();
+      if (q) params.set("q", q);
+
+      if (this.bookingRange === "today") {
+        params.set("from", localStartOfTodayISO());
+      } else if (this.bookingRange === "relative") {
+        params.set("lastValue", String(Math.max(1, Number(this.bookingLastValue) || 1)));
+        params.set("lastUnit", this.bookingLastUnit || "min");
+      } else if (this.bookingRange === "custom") {
+        const fromISO = localDateTimeToISO(this.bookingFromLocal, false);
+        const toISO = localDateTimeToISO(this.bookingToLocal, true);
+        if (fromISO) params.set("from", fromISO);
+        if (toISO) params.set("to", toISO);
+      }
+
+      if (this.tripRange === "today") {
+        params.set("tripFrom", localISODate(0));
+      } else if (this.tripRange === "tomorrow") {
+        params.set("tripFrom", localISODate(1));
+      } else if (this.tripRange === "week") {
+        params.set("tripFrom", localISODate(0));
+        params.set("tripTo", localISODate(6));
+      } else if (this.tripRange === "30d") {
+        params.set("tripFrom", localISODate(0));
+        params.set("tripTo", localISODate(29));
+      } else if (this.tripRange === "custom") {
+        if (this.tripFromDate) params.set("tripFrom", this.tripFromDate);
+        if (this.tripToDate) params.set("tripTo", this.tripToDate);
+      }
+
       const data = await api(`/api/admin/bookings?${params}`);
+      if (seq !== this.bookingLoadSeq) return;
       this.bookings = data.bookings || [];
       if (data.stats) this.stats = data.stats;
+      if (data.pagination) {
+        this.bookingPagination = {
+          page: Number(data.pagination.page) || 1,
+          pageSize: Number(data.pagination.pageSize) || this.bookingPageSize,
+          total: Number(data.pagination.total) || 0,
+          totalPages: Math.max(1, Number(data.pagination.totalPages) || 1)
+        };
+        this.bookingPage = this.bookingPagination.page;
+      }
+    },
+
+    toggleFilterPopover(which) {
+      this.bookingDateFilterError = "";
+      this.tripDateFilterError = "";
+      this.activeFilterPopover = this.activeFilterPopover === which ? "" : which;
     },
 
     async setBookingRange(range) {
       this.bookingRange = range;
+      this.activeFilterPopover = "";
+      this.bookingDateFilterError = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async applyRelativePreset(value, unit) {
+      this.bookingLastValue = value;
+      this.bookingLastUnit = unit;
+      this.bookingDateFilterMode = "relative";
+      this.bookingRange = "relative";
+      this.activeFilterPopover = "";
+      this.bookingDateFilterError = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async applyRelativeFilter() {
+      const val = Math.floor(Number(this.bookingLastValue));
+      if (!Number.isFinite(val) || val < 1 || val > 10000) {
+        this.bookingDateFilterError = "Enter a number between 1 and 10,000.";
+        return;
+      }
+      this.bookingLastValue = val;
+      this.bookingRange = "relative";
+      this.activeFilterPopover = "";
+      this.bookingDateFilterError = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async applyCustomDateFilter() {
+      this.bookingDateFilterError = "";
+      if (!this.bookingFromLocal && !this.bookingToLocal) {
+        this.bookingDateFilterError = "Choose a start time, an end time, or both.";
+        return;
+      }
+      if (this.bookingFromLocal && this.bookingToLocal && this.bookingFromLocal > this.bookingToLocal) {
+        this.bookingDateFilterError = "Start time must be before or equal to end time.";
+        return;
+      }
+      this.bookingRange = "custom";
+      this.activeFilterPopover = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async clearBookingDateFilter() {
+      this.bookingFromLocal = "";
+      this.bookingToLocal = "";
+      this.bookingDateFilterError = "";
+      this.activeFilterPopover = "";
+      this.bookingRange = "all";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async setTripRange(range) {
+      this.tripRange = range;
+      this.activeFilterPopover = "";
+      this.tripDateFilterError = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async applyCustomTripDateFilter() {
+      this.tripDateFilterError = "";
+      if (!this.tripFromDate && !this.tripToDate) {
+        this.tripDateFilterError = "Choose a start date, an end date, or both.";
+        return;
+      }
+      if (this.tripFromDate && this.tripToDate && this.tripFromDate > this.tripToDate) {
+        this.tripDateFilterError = "Start date must be on or before end date.";
+        return;
+      }
+      this.tripRange = "custom";
+      this.activeFilterPopover = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async clearTripDateFilter() {
+      this.tripFromDate = "";
+      this.tripToDate = "";
+      this.tripDateFilterError = "";
+      this.activeFilterPopover = "";
+      this.tripRange = "all";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async clearAllBookingFilters() {
+      clearTimeout(this.bookingSearchTimer);
+      this.activeFilterPopover = "";
+      this.bookingRange = "all";
+      this.bookingDateFilterError = "";
+      this.bookingFromLocal = "";
+      this.bookingToLocal = "";
+      this.tripRange = "all";
+      this.tripDateFilterError = "";
+      this.tripFromDate = "";
+      this.tripToDate = "";
+      this.bookingStatus = "all";
+      this.bookingSearch = "";
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async onBookingStatusChange() {
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    onBookingSearchInput() {
+      clearTimeout(this.bookingSearchTimer);
+      this.bookingSearchTimer = setTimeout(() => {
+        this.bookingPage = 1;
+        this.loadBookings().catch(err => this.showToast(err.message, true));
+      }, 250);
+    },
+
+    async applyBookingSearchNow() {
+      clearTimeout(this.bookingSearchTimer);
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async onBookingPageSizeChange() {
+      this.bookingPage = 1;
+      await this.loadBookings();
+    },
+
+    async goToBookingPage(page) {
+      const target = Math.max(1, Math.min(this.bookingPagination.totalPages || 1, Number(page) || 1));
+      if (target === this.bookingPage) return;
+      this.bookingPage = target;
       await this.loadBookings();
     },
 
     async toggleRevealAll() {
       this.revealAll = !this.revealAll;
+      this.bookingPage = 1;
       await this.loadBookings();
     },
 
     async openBooking(id, reveal = false) {
       try {
+        const sameBooking = this.activeBooking && this.activeBooking.id === id;
         const data = await api(`/api/admin/bookings/${id}?reveal=${reveal ? "1" : "0"}`);
         this.activeBooking = data;
         this.activeBookingStatus = data.status;
+        if (!sameBooking) {
+          this.activeBookingNote = "";
+        }
         if (!this.$refs.bookingDialog.open) this.$refs.bookingDialog.showModal();
       } catch (err) {
         this.showToast(err.message, true);
@@ -480,19 +849,44 @@ createApp({
       await this.openBooking(this.activeBooking.id, Boolean(this.activeBooking.masked));
     },
 
+    appendQuickAdminNote(chip) {
+      const current = this.activeBookingNote.trim();
+      this.activeBookingNote = current ? `${current}\n${chip}: ` : `${chip}: `;
+      this.$nextTick(() => {
+        const el = this.$refs.adminNoteInput;
+        if (el) {
+          el.focus();
+          el.selectionStart = el.selectionEnd = el.value.length;
+        }
+      });
+    },
+
     async saveBookingStatus() {
-      if (!this.activeBooking) return;
+      if (!this.activeBooking || !this.canSaveBookingUpdate || this.bookingUpdateSaving) return;
+      const statusChanged = this.activeBookingStatus !== this.activeBooking.status;
+      const note = this.activeBookingNote.trim();
+      this.bookingUpdateSaving = true;
       try {
         const updated = await api(`/api/admin/bookings/${this.activeBooking.id}`, jsonRequest("PATCH", {
           status: this.activeBookingStatus,
+          note,
           reveal: !this.activeBooking.masked
         }));
         this.activeBooking = updated;
         this.activeBookingStatus = updated.status;
-        this.showToast(`Booking status updated to ${updated.status}.`);
+        this.activeBookingNote = "";
+        if (statusChanged && note) {
+          this.showToast(`Status updated to ${updated.status} and note saved.`);
+        } else if (statusChanged) {
+          this.showToast(`Booking status updated to ${updated.status}.`);
+        } else {
+          this.showToast("Internal note added.");
+        }
         await this.loadBookings();
       } catch (err) {
         this.showToast(err.message, true);
+      } finally {
+        this.bookingUpdateSaving = false;
       }
     },
 

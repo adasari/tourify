@@ -327,35 +327,194 @@ type SiteConfig struct {
 	Testimonials []Testimonial `json:"testimonials"`
 }
 
+type BookingActivity struct {
+	ID             int64  `json:"id"`
+	BookingID      int64  `json:"bookingId"`
+	Author         string `json:"author"`
+	PreviousStatus string `json:"previousStatus,omitempty"`
+	NewStatus      string `json:"newStatus,omitempty"`
+	Note           string `json:"note,omitempty"`
+	CreatedAt      string `json:"createdAt"`
+}
+
 type Booking struct {
-	ID            int64  `json:"id"`
-	Reference     string `json:"reference"`
-	CustomerName  string `json:"customerName"`
-	CustomerPhone string `json:"customerPhone"`
-	CustomerEmail string `json:"customerEmail"`
-	PackageID     string `json:"packageId"`
-	PackageName   string `json:"packageName"`
-	TravelDate    string `json:"travelDate"`
-	Guests        int    `json:"guests"`
-	Notes         string `json:"notes"`
-	Status        string `json:"status"`
-	CreatedAt     string `json:"createdAt"`
+	ID              int64             `json:"id"`
+	Reference       string            `json:"reference"`
+	CustomerName    string            `json:"customerName"`
+	CustomerPhone   string            `json:"customerPhone"`
+	CustomerEmail   string            `json:"customerEmail"`
+	PackageID       string            `json:"packageId"`
+	PackageName     string            `json:"packageName"`
+	TravelDate      string            `json:"travelDate"`
+	Guests          int               `json:"guests"`
+	Notes           string            `json:"notes"`
+	Status          string            `json:"status"`
+	CreatedAt       string            `json:"createdAt"`
+	AdminNoteCount  int               `json:"adminNoteCount,omitempty"`
+	LatestAdminNote string            `json:"latestAdminNote,omitempty"`
+	Activities      []BookingActivity `json:"activities,omitempty"`
 }
 
 type AdminBookingView struct {
-	ID            int64  `json:"id"`
-	Reference     string `json:"reference"`
-	CustomerName  string `json:"customerName"`
-	CustomerPhone string `json:"customerPhone"`
-	CustomerEmail string `json:"customerEmail"`
-	PackageID     string `json:"packageId"`
-	PackageName   string `json:"packageName"`
-	TravelDate    string `json:"travelDate"`
-	Guests        int    `json:"guests"`
-	Notes         string `json:"notes"`
-	Status        string `json:"status"`
-	CreatedAt     string `json:"createdAt"`
-	Masked        bool   `json:"masked"`
+	ID              int64             `json:"id"`
+	Reference       string            `json:"reference"`
+	CustomerName    string            `json:"customerName"`
+	CustomerPhone   string            `json:"customerPhone"`
+	CustomerEmail   string            `json:"customerEmail"`
+	PackageID       string            `json:"packageId"`
+	PackageName     string            `json:"packageName"`
+	TravelDate      string            `json:"travelDate"`
+	Guests          int               `json:"guests"`
+	Notes           string            `json:"notes"`
+	Status          string            `json:"status"`
+	CreatedAt       string            `json:"createdAt"`
+	Masked          bool              `json:"masked"`
+	AdminNoteCount  int               `json:"adminNoteCount"`
+	LatestAdminNote string            `json:"latestAdminNote,omitempty"`
+	Activities      []BookingActivity `json:"activities,omitempty"`
+}
+
+const (
+	DefaultBookingPageSize = 20
+	MaxBookingPageSize     = 100
+	MaxRelativeLastValue   = 10000
+	MaxAdminNoteLength     = 1000
+)
+
+type BookingQuery struct {
+	Range        string
+	LastValue    int
+	LastUnit     string
+	From         string
+	To           string
+	TripRange    string
+	TripFrom     string
+	TripTo       string
+	Status       string
+	Search       string
+	SearchMasked bool
+	Page         int
+	PageSize     int
+}
+
+type BookingPage struct {
+	Bookings   []Booking `json:"bookings"`
+	Total      int       `json:"total"`
+	Page       int       `json:"page"`
+	PageSize   int       `json:"pageSize"`
+	TotalPages int       `json:"totalPages"`
+}
+
+func NormalizeRelativeUnit(unit string) string {
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "min", "m", "minute", "minutes":
+		return "min"
+	case "hr", "h", "hour", "hours":
+		return "hr"
+	case "day", "d", "days":
+		return "day"
+	default:
+		return "hr"
+	}
+}
+
+func ParseFilterTimestamp(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC().Format(time.RFC3339), true
+		}
+	}
+	return "", false
+}
+
+func ParseFilterDate(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return "", false
+	}
+	return t.Format("2006-01-02"), true
+}
+
+func NormalizeBookingQuery(q BookingQuery) BookingQuery {
+	switch strings.ToLower(strings.TrimSpace(q.TripRange)) {
+	case "today", "tomorrow", "week", "30d", "custom", "all":
+		q.TripRange = strings.ToLower(strings.TrimSpace(q.TripRange))
+	default:
+		q.TripRange = "all"
+	}
+	if d, ok := ParseFilterDate(q.TripFrom); ok {
+		q.TripFrom = d
+	} else {
+		q.TripFrom = ""
+	}
+	if d, ok := ParseFilterDate(q.TripTo); ok {
+		q.TripTo = d
+	} else {
+		q.TripTo = ""
+	}
+
+	rawRange := strings.ToLower(strings.TrimSpace(q.Range))
+	switch rawRange {
+	case "today", "7d", "30d", "all", "relative", "custom":
+		q.Range = rawRange
+	default:
+		if q.TripRange != "all" {
+			q.Range = "all"
+		} else {
+			q.Range = "30d"
+		}
+	}
+	if q.Range == "relative" {
+		q.LastUnit = NormalizeRelativeUnit(q.LastUnit)
+		if q.LastValue < 1 {
+			q.LastValue = 1
+		} else if q.LastValue > MaxRelativeLastValue {
+			q.LastValue = MaxRelativeLastValue
+		}
+	} else {
+		q.LastValue = 0
+		q.LastUnit = ""
+	}
+	if ts, ok := ParseFilterTimestamp(q.From); ok {
+		q.From = ts
+	} else {
+		q.From = ""
+	}
+	if ts, ok := ParseFilterTimestamp(q.To); ok {
+		q.To = ts
+	} else {
+		q.To = ""
+	}
+	if q.Status == "" || q.Status == "all" || !ValidBookingStatuses[q.Status] {
+		q.Status = "all"
+	}
+	q.Search = strings.TrimSpace(q.Search)
+	if len(q.Search) > 120 {
+		q.Search = q.Search[:120]
+	}
+	if q.Page < 1 {
+		q.Page = 1
+	}
+	if q.PageSize < 1 {
+		q.PageSize = DefaultBookingPageSize
+	} else if q.PageSize > MaxBookingPageSize {
+		q.PageSize = MaxBookingPageSize
+	}
+	return q
 }
 
 type BookingInput struct {

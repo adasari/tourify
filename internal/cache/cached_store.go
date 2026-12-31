@@ -2,6 +2,7 @@ package cache
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"boat-tourism/internal/model"
@@ -50,7 +51,9 @@ type BackingStore interface {
 
 	CreateBooking(in model.BookingInput) (*model.Booking, error)
 	ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error)
+	ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error)
 	GetBookingByID(id int64) (*model.Booking, error)
+	UpdateBooking(id int64, status, note, author string) (*model.Booking, error)
 	UpdateBookingStatus(id int64, status string) (*model.Booking, error)
 	DeleteBooking(id int64) error
 	GetDashboardStats() (*model.DashboardStats, error)
@@ -296,15 +299,26 @@ func (s *CachedStore) GetPublicSiteConfig() (*model.SiteConfig, error) {
 // Bookings & dashboard stats
 
 func bookingListKey(rangeFilter, statusFilter string) string {
-	r := "30d"
-	if rangeFilter == "all" {
-		r = "all"
+	nq := model.NormalizeBookingQuery(model.BookingQuery{Range: rangeFilter, Status: statusFilter})
+	return fmt.Sprintf("%slist:%s:%s", prefixBookings, nq.Range, nq.Status)
+}
+
+func bookingPageKey(q model.BookingQuery) string {
+	masked := "0"
+	if q.SearchMasked {
+		masked = "1"
 	}
-	st := "all"
-	if statusFilter != "" && statusFilter != "all" && model.ValidBookingStatuses[statusFilter] {
-		st = statusFilter
+	return fmt.Sprintf("%spage:%s:%s:%s:%s:%s:%s:%s:%s:%d:%d:%s",
+		prefixBookings, q.Range, q.From, q.To, q.TripRange, q.TripFrom, q.TripTo, q.Status, masked, q.Page, q.PageSize, strings.ToLower(q.Search))
+}
+
+func cloneBookingPage(in *model.BookingPage) *model.BookingPage {
+	if in == nil {
+		return nil
 	}
-	return fmt.Sprintf("%slist:%s:%s", prefixBookings, r, st)
+	cp := *in
+	cp.Bookings = cloneBookings(in.Bookings)
+	return &cp
 }
 
 func bookingByIDKey(id int64) string {
@@ -334,6 +348,24 @@ func (s *CachedStore) ListBookings(rangeFilter, statusFilter string) ([]model.Bo
 	return list, nil
 }
 
+func (s *CachedStore) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
+	nq := model.NormalizeBookingQuery(query)
+	// Minute/hour relative windows slide every second, so always serve fresh from SQLite.
+	if nq.Range == "relative" {
+		return s.base.ListBookingsPage(nq)
+	}
+	key := bookingPageKey(nq)
+	if v, ok := s.cache.Get(key); ok {
+		return cloneBookingPage(v.(*model.BookingPage)), nil
+	}
+	page, err := s.base.ListBookingsPage(nq)
+	if err != nil {
+		return nil, err
+	}
+	s.cache.Set(key, cloneBookingPage(page), s.ttl)
+	return page, nil
+}
+
 func (s *CachedStore) GetBookingByID(id int64) (*model.Booking, error) {
 	key := bookingByIDKey(id)
 	if v, ok := s.cache.Get(key); ok {
@@ -344,6 +376,16 @@ func (s *CachedStore) GetBookingByID(id int64) (*model.Booking, error) {
 		return nil, err
 	}
 	s.cache.Set(key, cloneBooking(b), s.ttl)
+	return b, nil
+}
+
+func (s *CachedStore) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
+	b, err := s.base.UpdateBooking(id, status, note, author)
+	if err != nil {
+		return nil, err
+	}
+	s.cache.DeletePrefix(prefixBookings)
+	s.cache.Delete(keyDashboardStats)
 	return b, nil
 }
 
@@ -487,7 +529,9 @@ func cloneBookings(src []model.Booking) []model.Booking {
 		return nil
 	}
 	out := make([]model.Booking, len(src))
-	copy(out, src)
+	for i, b := range src {
+		out[i] = *cloneBooking(&b)
+	}
 	return out
 }
 
@@ -496,6 +540,11 @@ func cloneBooking(src *model.Booking) *model.Booking {
 		return nil
 	}
 	cp := *src
+	if src.Activities != nil {
+		acts := make([]model.BookingActivity, len(src.Activities))
+		copy(acts, src.Activities)
+		cp.Activities = acts
+	}
 	return &cp
 }
 

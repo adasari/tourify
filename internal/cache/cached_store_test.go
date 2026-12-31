@@ -201,16 +201,68 @@ func (s *countingStore) ListBookings(rangeFilter, statusFilter string) ([]model.
 	s.inc("ListBookings")
 	return cloneBookings(s.bookings), nil
 }
+func (s *countingStore) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
+	s.inc("ListBookingsPage")
+	nq := model.NormalizeBookingQuery(query)
+	all := cloneBookings(s.bookings)
+	total := len(all)
+	totalPages := (total + nq.PageSize - 1) / nq.PageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	page := nq.Page
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * nq.PageSize
+	end := start + nq.PageSize
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	return &model.BookingPage{
+		Bookings:   all[start:end],
+		Total:      total,
+		Page:       page,
+		PageSize:   nq.PageSize,
+		TotalPages: totalPages,
+	}, nil
+}
 func (s *countingStore) GetBookingByID(id int64) (*model.Booking, error) {
 	s.inc("GetBookingByID")
-	cp := s.bookings[0]
-	return &cp, nil
+	return cloneBooking(&s.bookings[0]), nil
+}
+func (s *countingStore) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
+	s.inc("UpdateBooking")
+	prev := s.bookings[0].Status
+	if status != "" {
+		s.bookings[0].Status = status
+	}
+	if note != "" || (status != "" && status != prev) {
+		act := model.BookingActivity{
+			ID:        int64(len(s.bookings[0].Activities) + 1),
+			BookingID: id,
+			Author:    author,
+			Note:      note,
+		}
+		if status != "" && status != prev {
+			act.PreviousStatus = prev
+			act.NewStatus = status
+		}
+		s.bookings[0].Activities = append([]model.BookingActivity{act}, s.bookings[0].Activities...)
+		if note != "" {
+			s.bookings[0].AdminNoteCount++
+			s.bookings[0].LatestAdminNote = note
+		}
+	}
+	return cloneBooking(&s.bookings[0]), nil
 }
 func (s *countingStore) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {
 	s.inc("UpdateBookingStatus")
 	s.bookings[0].Status = status
-	cp := s.bookings[0]
-	return &cp, nil
+	return cloneBooking(&s.bookings[0]), nil
 }
 func (s *countingStore) DeleteBooking(id int64) error {
 	s.inc("DeleteBooking")
@@ -319,5 +371,51 @@ func TestWrapStoreDisabledBypassesCacheCompletely(t *testing.T) {
 	}
 	if base.count("GetPublicSiteConfig") != 3 {
 		t.Fatalf("expected every read to hit DB when cache disabled, got %d", base.count("GetPublicSiteConfig"))
+	}
+}
+
+func TestListBookingsPageCacheHitInvalidationAndRelativeBypass(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	base := newCountingStore()
+	mem := NewMemoryWithClock(10*time.Minute, 64, func() time.Time { return now })
+	cs := NewCachedStore(base, mem, 10*time.Minute)
+
+	// Non-relative paginated query caches repeat calls
+	q := model.BookingQuery{Range: "7d", TripRange: "tomorrow", Page: 1, PageSize: 20}
+	if _, err := cs.ListBookingsPage(q); err != nil {
+		t.Fatalf("ListBookingsPage 1: %v", err)
+	}
+	if _, err := cs.ListBookingsPage(q); err != nil {
+		t.Fatalf("ListBookingsPage 2: %v", err)
+	}
+	if got := base.count("ListBookingsPage"); got != 1 {
+		t.Fatalf("expected 1 DB call for cached paginated bookings, got %d", got)
+	}
+
+	// CreateBooking invalidates cached pages
+	_, _ = cs.CreateBooking(model.BookingInput{CustomerName: "Sita"})
+	pageAfter, err := cs.ListBookingsPage(q)
+	if err != nil || pageAfter.Total != 2 || base.count("ListBookingsPage") != 2 {
+		t.Fatalf("expected cache invalidation after CreateBooking, total=%d calls=%d err=%v", pageAfter.Total, base.count("ListBookingsPage"), err)
+	}
+
+	// Relative minute/hour windows ALWAYS bypass cache so sliding cutoffs stay live
+	relQ := model.BookingQuery{Range: "relative", LastValue: 15, LastUnit: "min", Page: 1, PageSize: 20}
+	_, _ = cs.ListBookingsPage(relQ)
+	_, _ = cs.ListBookingsPage(relQ)
+	if got := base.count("ListBookingsPage"); got != 4 {
+		t.Fatalf("expected relative booking queries to bypass cache (4 total calls), got %d", got)
+	}
+
+	// UpdateBooking invalidates cached pages & booking detail and clones Activities safely
+	_, _ = cs.ListBookingsPage(q) // cache hit (still 4 calls)
+	updated, err := cs.UpdateBooking(1, "confirmed", "Boat #3 assigned", "admin")
+	if err != nil || updated.AdminNoteCount != 1 || len(updated.Activities) != 1 {
+		t.Fatalf("UpdateBooking failed: %+v err=%v", updated, err)
+	}
+	updated.Activities[0].Note = "MUTATED"
+	pageAfterNote, err := cs.ListBookingsPage(q)
+	if err != nil || base.count("ListBookingsPage") != 5 || pageAfterNote.Bookings[0].LatestAdminNote != "Boat #3 assigned" {
+		t.Fatalf("expected UpdateBooking to invalidate cached page and preserve original note, got calls=%d page=%+v err=%v", base.count("ListBookingsPage"), pageAfterNote, err)
 	}
 }

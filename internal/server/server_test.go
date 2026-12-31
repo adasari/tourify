@@ -1299,6 +1299,166 @@ func TestPackageItineraryAPIRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBrandedHTMLTitleInjectionAndBookingsPaginationAPI(t *testing.T) {
+	ts, client := newTestServer(t)
+
+	// Login as admin
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	// 1. Update business name/region/description (including characters needing HTML escaping)
+	getResp, getBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/settings", nil, "")
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/admin/settings failed: %d", getResp.StatusCode)
+	}
+	var current map[string]any
+	if err := json.Unmarshal(getBody, &current); err != nil {
+		t.Fatalf("unmarshal settings: %v", err)
+	}
+	biz := current["business"].(map[string]any)
+	biz["name"] = "Jabili Boat & Cruise"
+	biz["region"] = "Papikondalu <Godavari>"
+	biz["description"] = `Village cruises & "sunset" rides.`
+	putResp, putBody := doJSON(t, client, http.MethodPut, ts.URL+"/api/admin/settings", current, ts.URL)
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/admin/settings failed: %d %s", putResp.StatusCode, string(putBody))
+	}
+
+	// Verify SSR <title> and <meta name="description"> on /, /index.html, and /admin
+	for _, path := range []string{"/", "/index.html"} {
+		htmlResp, err := client.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		raw, _ := io.ReadAll(htmlResp.Body)
+		htmlResp.Body.Close()
+		doc := string(raw)
+		wantTitle := "<title>Jabili Boat &amp; Cruise | Papikondalu &lt;Godavari&gt;</title>"
+		wantDesc := `<meta name="description" content="Village cruises &amp; &#34;sunset&#34; rides.">`
+		if htmlResp.StatusCode != http.StatusOK || !strings.Contains(doc, wantTitle) || !strings.Contains(doc, wantDesc) || strings.Contains(doc, "River &amp; Reed") {
+			t.Fatalf("GET %s missing SSR brand title/description: status=%d", path, htmlResp.StatusCode)
+		}
+	}
+
+	adminHTMLResp, err := client.Get(ts.URL + "/admin")
+	if err != nil {
+		t.Fatalf("GET /admin: %v", err)
+	}
+	adminRaw, _ := io.ReadAll(adminHTMLResp.Body)
+	adminHTMLResp.Body.Close()
+	if adminHTMLResp.StatusCode != http.StatusOK || !strings.Contains(string(adminRaw), "<title>Admin Dashboard | Jabili Boat &amp; Cruise</title>") {
+		t.Fatalf("GET /admin missing SSR brand title: status=%d", adminHTMLResp.StatusCode)
+	}
+
+	// 2. Create 3 bookings across different trip dates and test pagination + dual date filters + masked search
+	today := time.Now().UTC().Format("2006-01-02")
+	tomorrow := time.Now().UTC().AddDate(0, 0, 1).Format("2006-01-02")
+	nextMonth := time.Now().UTC().AddDate(0, 0, 40).Format("2006-01-02")
+
+	for _, b := range []map[string]any{
+		{"customerName": "Guest One", "customerPhone": "+91 98111 00001", "packageId": "help", "travelDate": today, "guests": 2},
+		{"customerName": "Guest Two", "customerPhone": "+91 98222 00002", "packageId": "help", "travelDate": tomorrow, "guests": 4},
+		{"customerName": "Guest Three", "customerPhone": "+91 98333 00003", "packageId": "help", "travelDate": nextMonth, "guests": 3},
+	} {
+		cResp, cBody := doJSON(t, client, http.MethodPost, ts.URL+"/api/bookings", b, ts.URL)
+		if cResp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /api/bookings failed: %d %s", cResp.StatusCode, string(cBody))
+		}
+	}
+
+	type pagedBookings struct {
+		Range      string                   `json:"range"`
+		TripRange  string                   `json:"tripRange"`
+		Bookings   []model.AdminBookingView `json:"bookings"`
+		Pagination struct {
+			Page       int `json:"page"`
+			PageSize   int `json:"pageSize"`
+			Total      int `json:"total"`
+			TotalPages int `json:"totalPages"`
+		} `json:"pagination"`
+	}
+
+	// Page 1 of 2 (pageSize=2)
+	p1Resp, p1Body := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all&page=1&pageSize=2", nil, "")
+	var p1 pagedBookings
+	if p1Resp.StatusCode != http.StatusOK || json.Unmarshal(p1Body, &p1) != nil {
+		t.Fatalf("GET paged bookings failed: %d %s", p1Resp.StatusCode, string(p1Body))
+	}
+	if len(p1.Bookings) != 2 || p1.Pagination.Total != 3 || p1.Pagination.TotalPages != 2 || p1.Pagination.Page != 1 {
+		t.Fatalf("unexpected page 1 payload: %+v", p1)
+	}
+
+	// Trip date filter: tomorrow
+	tResp, tBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?tripRange=tomorrow&tripFrom="+tomorrow, nil, "")
+	var tRes pagedBookings
+	if tResp.StatusCode != http.StatusOK || json.Unmarshal(tBody, &tRes) != nil {
+		t.Fatalf("GET tripRange=tomorrow failed: %d %s", tResp.StatusCode, string(tBody))
+	}
+	if tRes.TripRange != "tomorrow" || tRes.Range != "all" || tRes.Pagination.Total != 1 || tRes.Bookings[0].TravelDate != tomorrow {
+		t.Fatalf("unexpected tripRange=tomorrow payload: %+v", tRes)
+	}
+
+	// Relative minute filter: last 10 min returns all 3 freshly created bookings
+	relResp, relBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=relative&lastValue=10&lastUnit=min", nil, "")
+	var relRes pagedBookings
+	if relResp.StatusCode != http.StatusOK || json.Unmarshal(relBody, &relRes) != nil || relRes.Pagination.Total != 3 {
+		t.Fatalf("expected 3 bookings in last 10 min, got status=%d body=%s", relResp.StatusCode, string(relBody))
+	}
+
+	// Masked search blocks phone matching; reveal=1 allows phone matching
+	mResp, mBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all&q=98222&reveal=0", nil, "")
+	var mRes pagedBookings
+	if mResp.StatusCode != http.StatusOK || json.Unmarshal(mBody, &mRes) != nil || mRes.Pagination.Total != 0 {
+		t.Fatalf("expected masked search to return 0 for phone query, got %+v", mRes)
+	}
+	uResp, uBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all&q=98222&reveal=1", nil, "")
+	var uRes pagedBookings
+	if uResp.StatusCode != http.StatusOK || json.Unmarshal(uBody, &uRes) != nil || uRes.Pagination.Total != 1 || uRes.Bookings[0].TravelDate != tomorrow {
+		t.Fatalf("expected unmasked search to match Guest Two, got %+v", uRes)
+	}
+
+	// 3. PATCH /api/admin/bookings/{id} supports note-only and status+note updates with admin username attribution
+	targetID := uRes.Bookings[0].ID
+	nResp, nBody := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, targetID), map[string]any{
+		"status": "pending",
+		"note":   "Spoke with guest; confirmed boarding at 7:00 AM.",
+		"reveal": true,
+	}, ts.URL)
+	var detail model.AdminBookingView
+	if nResp.StatusCode != http.StatusOK || json.Unmarshal(nBody, &detail) != nil {
+		t.Fatalf("PATCH note-only failed: %d %s", nResp.StatusCode, string(nBody))
+	}
+	if detail.Status != "pending" || detail.AdminNoteCount != 1 || len(detail.Activities) != 1 || detail.Activities[0].Author != "admin" {
+		t.Fatalf("unexpected note-only response: %+v", detail)
+	}
+
+	sResp, sBody := doJSON(t, client, http.MethodPatch, fmt.Sprintf("%s/api/admin/bookings/%d", ts.URL, targetID), map[string]any{
+		"status": "confirmed",
+		"note":   "Advance received via UPI",
+		"reveal": false,
+	}, ts.URL)
+	if sResp.StatusCode != http.StatusOK || json.Unmarshal(sBody, &detail) != nil {
+		t.Fatalf("PATCH status+note failed: %d %s", sResp.StatusCode, string(sBody))
+	}
+	if detail.Status != "confirmed" || detail.AdminNoteCount != 2 || len(detail.Activities) != 2 || detail.Activities[0].PreviousStatus != "pending" || detail.Activities[0].NewStatus != "confirmed" {
+		t.Fatalf("unexpected status+note response: %+v", detail)
+	}
+
+	// GET list reflects AdminNoteCount & LatestAdminNote for the table badge
+	lResp, lBody := doJSON(t, client, http.MethodGet, ts.URL+"/api/admin/bookings?range=all&q=98222&reveal=1", nil, "")
+	var lRes pagedBookings
+	if lResp.StatusCode != http.StatusOK || json.Unmarshal(lBody, &lRes) != nil || len(lRes.Bookings) != 1 {
+		t.Fatalf("GET list after note failed: %d %s", lResp.StatusCode, string(lBody))
+	}
+	if lRes.Bookings[0].AdminNoteCount != 2 || lRes.Bookings[0].LatestAdminNote != "Advance received via UPI" {
+		t.Fatalf("expected note summary on list endpoint, got %+v", lRes.Bookings[0])
+	}
+}
+
 
 
 

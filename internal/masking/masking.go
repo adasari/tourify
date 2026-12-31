@@ -89,19 +89,27 @@ func FormatBookingForAdmin(b model.Booking, reveal bool) model.AdminBookingView 
 		phone = b.CustomerPhone
 		email = b.CustomerEmail
 	}
+	var activities []model.BookingActivity
+	if b.Activities != nil {
+		activities = make([]model.BookingActivity, len(b.Activities))
+		copy(activities, b.Activities)
+	}
 	return model.AdminBookingView{
-		ID:            b.ID,
-		Reference:     b.Reference,
-		CustomerName:  name,
-		CustomerPhone: phone,
-		CustomerEmail: email,
-		PackageID:     b.PackageID,
-		PackageName:   b.PackageName,
-		TravelDate:    b.TravelDate,
-		Guests:        b.Guests,
-		Notes:         b.Notes,
-		Status:        b.Status,
-		CreatedAt:     b.CreatedAt,
-		Masked:        !reveal,
+		ID:              b.ID,
+		Reference:       b.Reference,
+		CustomerName:    name,
+		CustomerPhone:   phone,
+		CustomerEmail:   email,
+		PackageID:       b.PackageID,
+		PackageName:     b.PackageName,
+		TravelDate:      b.TravelDate,
+		Guests:          b.Guests,
+		Notes:           b.Notes,
+		Status:          b.Status,
+		CreatedAt:       b.CreatedAt,
+		Masked:          !reveal,
+		AdminNoteCount:  b.AdminNoteCount,
+		LatestAdminNote: b.LatestAdminNote,
+		Activities:      activities,
 	}
 }

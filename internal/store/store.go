@@ -175,7 +175,20 @@ CREATE TABLE IF NOT EXISTS bookings (
 );
 
 CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bookings_travel_date ON bookings(travel_date);
 CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status);
+
+CREATE TABLE IF NOT EXISTS booking_activities (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+	author TEXT NOT NULL DEFAULT '',
+	previous_status TEXT NOT NULL DEFAULT '',
+	new_status TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_booking_activities_booking_id ON booking_activities(booking_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS admin_users (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1451,23 +1464,156 @@ func (s *Store) CreateBooking(in model.BookingInput) (*model.Booking, error) {
 	return s.GetBookingByID(id)
 }
 
-func (s *Store) ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error) {
-	clauses := make([]string, 0, 2)
-	args := make([]any, 0, 2)
-	if rangeFilter != "all" {
-		cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + r.Replace(strings.ToLower(s)) + "%"
+}
+
+func buildBookingWhere(q model.BookingQuery) (string, []any) {
+	clauses := make([]string, 0, 4)
+	args := make([]any, 0, 10)
+	now := time.Now().UTC()
+
+	switch q.Range {
+	case "today":
+		if q.From != "" {
+			clauses = append(clauses, "created_at >= ?")
+			args = append(args, q.From)
+		} else {
+			startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+			clauses = append(clauses, "created_at >= ?")
+			args = append(args, startOfDay)
+		}
+		if q.To != "" {
+			clauses = append(clauses, "created_at <= ?")
+			args = append(args, q.To)
+		}
+	case "7d":
+		cutoff := now.Add(-7 * 24 * time.Hour).Format(time.RFC3339)
+		clauses = append(clauses, "created_at >= ?")
+		args = append(args, cutoff)
+	case "relative":
+		var dur time.Duration
+		switch q.LastUnit {
+		case "min":
+			dur = time.Duration(q.LastValue) * time.Minute
+		case "day":
+			dur = time.Duration(q.LastValue) * 24 * time.Hour
+		default:
+			dur = time.Duration(q.LastValue) * time.Hour
+		}
+		cutoff := now.Add(-dur).Format(time.RFC3339)
+		clauses = append(clauses, "created_at >= ?")
+		args = append(args, cutoff)
+	case "custom":
+		if q.From != "" {
+			clauses = append(clauses, "created_at >= ?")
+			args = append(args, q.From)
+		}
+		if q.To != "" {
+			clauses = append(clauses, "created_at <= ?")
+			args = append(args, q.To)
+		}
+	case "all":
+		// no booking-time filter
+	default:
+		cutoff := now.Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 		clauses = append(clauses, "created_at >= ?")
 		args = append(args, cutoff)
 	}
-	if statusFilter != "" && statusFilter != "all" && model.ValidBookingStatuses[statusFilter] {
+
+	todayDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	switch q.TripRange {
+	case "today":
+		d := q.TripFrom
+		if d == "" {
+			d = todayDate.Format("2006-01-02")
+		}
+		clauses = append(clauses, "travel_date = ?")
+		args = append(args, d)
+	case "tomorrow":
+		d := q.TripFrom
+		if d == "" {
+			d = todayDate.AddDate(0, 0, 1).Format("2006-01-02")
+		}
+		clauses = append(clauses, "travel_date = ?")
+		args = append(args, d)
+	case "week":
+		fromDate := q.TripFrom
+		toDate := q.TripTo
+		if fromDate == "" {
+			fromDate = todayDate.Format("2006-01-02")
+		}
+		if toDate == "" {
+			toDate = todayDate.AddDate(0, 0, 6).Format("2006-01-02")
+		}
+		clauses = append(clauses, "travel_date >= ? AND travel_date <= ?")
+		args = append(args, fromDate, toDate)
+	case "30d":
+		fromDate := q.TripFrom
+		toDate := q.TripTo
+		if fromDate == "" {
+			fromDate = todayDate.Format("2006-01-02")
+		}
+		if toDate == "" {
+			toDate = todayDate.AddDate(0, 0, 29).Format("2006-01-02")
+		}
+		clauses = append(clauses, "travel_date >= ? AND travel_date <= ?")
+		args = append(args, fromDate, toDate)
+	case "custom":
+		if q.TripFrom != "" {
+			clauses = append(clauses, "travel_date >= ?")
+			args = append(args, q.TripFrom)
+		}
+		if q.TripTo != "" {
+			clauses = append(clauses, "travel_date <= ?")
+			args = append(args, q.TripTo)
+		}
+	}
+
+	if q.Status != "" && q.Status != "all" && model.ValidBookingStatuses[q.Status] {
 		clauses = append(clauses, "status = ?")
-		args = append(args, statusFilter)
+		args = append(args, q.Status)
 	}
-	q := "SELECT id, reference, customer_name, customer_phone, customer_email, COALESCE(package_id, ''), package_name, travel_date, guests, notes, status, created_at FROM bookings"
-	if len(clauses) > 0 {
-		q += " WHERE " + strings.Join(clauses, " AND ")
+	if q.Search != "" {
+		pat := escapeLikePattern(q.Search)
+		if q.SearchMasked {
+			clauses = append(clauses, `(
+				LOWER(reference) LIKE ? ESCAPE '\' OR
+				LOWER(package_name) LIKE ? ESCAPE '\' OR
+				LOWER(travel_date) LIKE ? ESCAPE '\' OR
+				LOWER(status) LIKE ? ESCAPE '\'
+			)`)
+			args = append(args, pat, pat, pat, pat)
+		} else {
+			clauses = append(clauses, `(
+				LOWER(reference) LIKE ? ESCAPE '\' OR
+				LOWER(customer_name) LIKE ? ESCAPE '\' OR
+				LOWER(customer_phone) LIKE ? ESCAPE '\' OR
+				LOWER(customer_email) LIKE ? ESCAPE '\' OR
+				LOWER(package_name) LIKE ? ESCAPE '\' OR
+				LOWER(travel_date) LIKE ? ESCAPE '\' OR
+				LOWER(status) LIKE ? ESCAPE '\'
+			)`)
+			args = append(args, pat, pat, pat, pat, pat, pat, pat)
+		}
 	}
-	q += " ORDER BY created_at DESC, id DESC"
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+const bookingListColumns = `id, reference, customer_name, customer_phone, customer_email, COALESCE(package_id, ''), package_name, travel_date, guests, notes, status, created_at,
+	(SELECT COUNT(*) FROM booking_activities ba WHERE ba.booking_id = bookings.id AND ba.note != '') AS admin_note_count,
+	COALESCE((SELECT ba.note FROM booking_activities ba WHERE ba.booking_id = bookings.id AND ba.note != '' ORDER BY ba.id DESC LIMIT 1), '') AS latest_admin_note`
+
+func (s *Store) ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error) {
+	where, args := buildBookingWhere(model.NormalizeBookingQuery(model.BookingQuery{
+		Range:  rangeFilter,
+		Status: statusFilter,
+	}))
+	q := "SELECT " + bookingListColumns + " FROM bookings" + where + " ORDER BY created_at DESC, id DESC"
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -1477,12 +1623,58 @@ func (s *Store) ListBookings(rangeFilter, statusFilter string) ([]model.Booking,
 	list := make([]model.Booking, 0)
 	for rows.Next() {
 		var b model.Booking
-		if err := rows.Scan(&b.ID, &b.Reference, &b.CustomerName, &b.CustomerPhone, &b.CustomerEmail, &b.PackageID, &b.PackageName, &b.TravelDate, &b.Guests, &b.Notes, &b.Status, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.Reference, &b.CustomerName, &b.CustomerPhone, &b.CustomerEmail, &b.PackageID, &b.PackageName, &b.TravelDate, &b.Guests, &b.Notes, &b.Status, &b.CreatedAt, &b.AdminNoteCount, &b.LatestAdminNote); err != nil {
 			return nil, err
 		}
 		list = append(list, b)
 	}
 	return list, rows.Err()
+}
+
+func (s *Store) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
+	nq := model.NormalizeBookingQuery(query)
+	where, args := buildBookingWhere(nq)
+
+	var total int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings"+where, args...).Scan(&total); err != nil {
+		return nil, err
+	}
+	totalPages := (total + nq.PageSize - 1) / nq.PageSize
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	page := nq.Page
+	if page > totalPages {
+		page = totalPages
+	}
+	offset := (page - 1) * nq.PageSize
+
+	selectArgs := append(append([]any{}, args...), nq.PageSize, offset)
+	q := "SELECT " + bookingListColumns + " FROM bookings" + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+
+	rows, err := s.db.Query(q, selectArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := make([]model.Booking, 0, nq.PageSize)
+	for rows.Next() {
+		var b model.Booking
+		if err := rows.Scan(&b.ID, &b.Reference, &b.CustomerName, &b.CustomerPhone, &b.CustomerEmail, &b.PackageID, &b.PackageName, &b.TravelDate, &b.Guests, &b.Notes, &b.Status, &b.CreatedAt, &b.AdminNoteCount, &b.LatestAdminNote); err != nil {
+			return nil, err
+		}
+		list = append(list, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &model.BookingPage{
+		Bookings:   list,
+		Total:      total,
+		Page:       page,
+		PageSize:   nq.PageSize,
+		TotalPages: totalPages,
+	}, nil
 }
 
 func (s *Store) GetBookingByID(id int64) (*model.Booking, error) {
@@ -1497,22 +1689,110 @@ func (s *Store) GetBookingByID(id int64) (*model.Booking, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &b, nil
-}
-
-func (s *Store) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {
-	if !model.ValidBookingStatuses[status] {
-		return nil, errors.New("Status must be pending, confirmed, completed, or cancelled.")
-	}
-	res, err := s.db.Exec("UPDATE bookings SET status = ? WHERE id = ?", status, id)
+	activities, err := s.listBookingActivities(id)
 	if err != nil {
 		return nil, err
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
+	b.Activities = activities
+	for _, a := range activities {
+		if a.Note != "" {
+			b.AdminNoteCount++
+			if b.LatestAdminNote == "" {
+				b.LatestAdminNote = a.Note
+			}
+		}
+	}
+	return &b, nil
+}
+
+func (s *Store) listBookingActivities(bookingID int64) ([]model.BookingActivity, error) {
+	rows, err := s.db.Query(`
+		SELECT id, booking_id, author, previous_status, new_status, note, created_at
+		FROM booking_activities
+		WHERE booking_id = ?
+		ORDER BY id DESC`, bookingID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := make([]model.BookingActivity, 0)
+	for rows.Next() {
+		var a model.BookingActivity
+		if err := rows.Scan(&a.ID, &a.BookingID, &a.Author, &a.PreviousStatus, &a.NewStatus, &a.Note, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, a)
+	}
+	return list, rows.Err()
+}
+
+func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
+	cleanStatus := strings.ToLower(strings.TrimSpace(status))
+	cleanNote := strings.TrimSpace(note)
+	cleanAuthor := strings.TrimSpace(author)
+	if cleanAuthor == "" {
+		cleanAuthor = "admin"
+	}
+	if len([]rune(cleanNote)) > model.MaxAdminNoteLength {
+		return nil, fmt.Errorf("Admin note must be %d characters or fewer.", model.MaxAdminNoteLength)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var prevStatus string
+	err = tx.QueryRow("SELECT status FROM bookings WHERE id = ?", id).Scan(&prevStatus)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, model.ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+
+	if cleanStatus == "" {
+		cleanStatus = prevStatus
+	}
+	if !model.ValidBookingStatuses[cleanStatus] {
+		return nil, errors.New("Status must be pending, confirmed, completed, or cancelled.")
+	}
+
+	statusChanged := cleanStatus != prevStatus
+	if statusChanged {
+		if _, err := tx.Exec("UPDATE bookings SET status = ? WHERE id = ?", cleanStatus, id); err != nil {
+			return nil, err
+		}
+	}
+
+	if statusChanged || cleanNote != "" {
+		recPrev, recNew := "", ""
+		if statusChanged {
+			recPrev = prevStatus
+			recNew = cleanStatus
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO booking_activities (booking_id, author, previous_status, new_status, note, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			id, cleanAuthor, recPrev, recNew, cleanNote, nowISO(),
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return s.GetBookingByID(id)
+}
+
+func (s *Store) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {
+	if !model.ValidBookingStatuses[strings.ToLower(strings.TrimSpace(status))] {
+		return nil, errors.New("Status must be pending, confirmed, completed, or cancelled.")
+	}
+	return s.UpdateBooking(id, status, "", "")
 }
 
 func (s *Store) DeleteBooking(id int64) error {

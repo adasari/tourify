@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +22,11 @@ import (
 )
 
 const maxJSONBodyBytes = 1 << 20 // 1 MB
+
+var (
+	reHTMLTitle = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	reHTMLDesc  = regexp.MustCompile(`(?i)<meta\s+name="description"\s+content="[^"]*"\s*/?>`)
+)
 
 type Store interface {
 	AuthenticateAdmin(username, password string) (*model.AdminUser, error)
@@ -52,7 +59,9 @@ type Store interface {
 
 	CreateBooking(in model.BookingInput) (*model.Booking, error)
 	ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error)
+	ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error)
 	GetBookingByID(id int64) (*model.Booking, error)
+	UpdateBooking(id int64, status, note, author string) (*model.Booking, error)
 	UpdateBookingStatus(id int64, status string) (*model.Booking, error)
 	DeleteBooking(id int64) error
 	GetDashboardStats() (*model.DashboardStats, error)
@@ -168,8 +177,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /uploads/{filename}", s.handleServeUpload)
 	s.mux.HandleFunc("GET /assets/{path...}", s.handleServeAsset)
 	s.mux.HandleFunc("GET /site-config.json", s.handleServeRootFile("site-config.json"))
-	s.mux.HandleFunc("GET /index.html", s.handleServeRootFile("index.html"))
-	s.mux.HandleFunc("GET /{$}", s.handleServeRootFile("index.html"))
+	s.mux.HandleFunc("GET /index.html", s.handleHomePage)
+	s.mux.HandleFunc("GET /{$}", s.handleHomePage)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -379,14 +388,28 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request, us
 
 func (s *Server) handleListBookings(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
 	q := r.URL.Query()
-	rangeFilter := q.Get("range")
-	if rangeFilter != "all" {
-		rangeFilter = "30d"
-	}
-	statusFilter := q.Get("status")
 	reveal := q.Get("reveal") == "1" || strings.EqualFold(q.Get("reveal"), "true")
+	lastVal, _ := strconv.Atoi(strings.TrimSpace(q.Get("lastValue")))
+	pageNum, _ := strconv.Atoi(strings.TrimSpace(q.Get("page")))
+	pageSize, _ := strconv.Atoi(strings.TrimSpace(q.Get("pageSize")))
 
-	rows, err := s.store.ListBookings(rangeFilter, statusFilter)
+	query := model.NormalizeBookingQuery(model.BookingQuery{
+		Range:        q.Get("range"),
+		LastValue:    lastVal,
+		LastUnit:     q.Get("lastUnit"),
+		From:         q.Get("from"),
+		To:           q.Get("to"),
+		TripRange:    q.Get("tripRange"),
+		TripFrom:     q.Get("tripFrom"),
+		TripTo:       q.Get("tripTo"),
+		Status:       q.Get("status"),
+		Search:       q.Get("q"),
+		SearchMasked: !reveal,
+		Page:         pageNum,
+		PageSize:     pageSize,
+	})
+
+	result, err := s.store.ListBookingsPage(query)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not load bookings.")
 		return
@@ -396,15 +419,22 @@ func (s *Server) handleListBookings(w http.ResponseWriter, r *http.Request, _ *m
 		writeError(w, http.StatusInternalServerError, "Could not load stats.")
 		return
 	}
-	out := make([]model.AdminBookingView, 0, len(rows))
-	for _, row := range rows {
+	out := make([]model.AdminBookingView, 0, len(result.Bookings))
+	for _, row := range result.Bookings {
 		out = append(out, masking.FormatBookingForAdmin(row, reveal))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"range":    rangeFilter,
-		"masked":   !reveal,
-		"stats":    stats,
-		"bookings": out,
+		"range":     query.Range,
+		"tripRange": query.TripRange,
+		"masked":    !reveal,
+		"stats":     stats,
+		"bookings":  out,
+		"pagination": map[string]any{
+			"page":       result.Page,
+			"pageSize":   result.PageSize,
+			"total":      result.Total,
+			"totalPages": result.TotalPages,
+		},
 	})
 }
 
@@ -427,7 +457,7 @@ func (s *Server) handleGetBooking(w http.ResponseWriter, r *http.Request, _ *mod
 	writeJSON(w, http.StatusOK, masking.FormatBookingForAdmin(*row, reveal))
 }
 
-func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
+func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Request, user *model.AdminUser, _ string) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "Invalid booking ID.")
@@ -435,6 +465,7 @@ func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Reques
 	}
 	var body struct {
 		Status string `json:"status"`
+		Note   string `json:"note"`
 		Reveal bool   `json:"reveal"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
@@ -450,7 +481,11 @@ func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusInternalServerError, "Could not load booking.")
 		return
 	}
-	row, err := s.store.UpdateBookingStatus(id, body.Status)
+	author := "admin"
+	if user != nil && strings.TrimSpace(user.Username) != "" {
+		author = user.Username
+	}
+	row, err := s.store.UpdateBooking(id, body.Status, body.Note, author)
 	if errors.Is(err, model.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Booking not found.")
 		return
@@ -459,7 +494,9 @@ func (s *Server) handleUpdateBookingStatus(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.notifications.NotifyBookingStatusUpdated(s.currentBusiness(), *row, prev.Status)
+	if row.Status != prev.Status {
+		s.notifications.NotifyBookingStatusUpdated(s.currentBusiness(), *row, prev.Status)
+	}
 	writeJSON(w, http.StatusOK, masking.FormatBookingForAdmin(*row, body.Reveal))
 }
 
@@ -847,9 +884,66 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, us
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleHomePage(w http.ResponseWriter, r *http.Request) {
+	s.serveBrandedHTML(w, r, "index.html", false)
+}
+
 func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
+	s.serveBrandedHTML(w, r, "admin.html", true)
+}
+
+func (s *Server) serveBrandedHTML(w http.ResponseWriter, r *http.Request, filename string, isAdmin bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.serveVerifiedFile(w, r, filepath.Join(s.rootDir, "admin.html"), s.rootDir)
+	realBase, err := filepath.EvalSymlinks(s.rootDir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	realTarget, err := filepath.EvalSymlinks(filepath.Join(s.rootDir, filename))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !strings.HasPrefix(realTarget, realBase+string(filepath.Separator)) {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	raw, err := os.ReadFile(realTarget)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	doc := string(raw)
+	if settings, sErr := s.store.GetSettings(); sErr == nil && settings != nil {
+		name := strings.TrimSpace(settings.Business.Name)
+		region := strings.TrimSpace(settings.Business.Region)
+		desc := strings.TrimSpace(settings.Business.Description)
+		var title string
+		if isAdmin {
+			if name != "" {
+				title = "Admin Dashboard | " + name
+			}
+		} else {
+			if name != "" && region != "" {
+				title = name + " | " + region
+			} else if name != "" {
+				title = name
+			}
+		}
+		if title != "" {
+			escapedTitle := "<title>" + html.EscapeString(title) + "</title>"
+			doc = reHTMLTitle.ReplaceAllLiteralString(doc, escapedTitle)
+		}
+		if !isAdmin && desc != "" {
+			escapedDesc := `<meta name="description" content="` + html.EscapeString(desc) + `">`
+			doc = reHTMLDesc.ReplaceAllLiteralString(doc, escapedDesc)
+		}
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, doc)
+	}
 }
 
 func (s *Server) handleServeRootFile(name string) http.HandlerFunc {
