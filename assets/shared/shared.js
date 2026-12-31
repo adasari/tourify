@@ -786,6 +786,8 @@ export function parsePackageHash(hash) {
 
 export const NO_PHOTO_LABEL = "__none__";
 export const NO_PHOTO_LABEL_TEXT = "No label";
+export const NEW_PHOTO_LABEL = "__new__";
+export const MAX_PHOTO_LABEL_LENGTH = 40;
 
 export function normalizePhotoCategory(category) {
   return String(category || "").trim();
@@ -812,6 +814,101 @@ export function collectPhotoLabelOptions(photos) {
     options.push({ value: NO_PHOTO_LABEL, label: NO_PHOTO_LABEL_TEXT, count: unlabeledCount });
   }
   return options;
+}
+
+export function collectAdminPhotoLabelOptions(photos, extraLabels = []) {
+  const byKey = new Map();
+  for (const photo of Array.isArray(photos) ? photos : []) {
+    const label = normalizePhotoCategory(photo?.category);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      byKey.set(key, { value: label, label, count: 1 });
+    }
+  }
+  for (const raw of Array.isArray(extraLabels) ? extraLabels : []) {
+    const label = normalizePhotoCategory(raw);
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, { value: label, label, count: 0 });
+    }
+  }
+  return [...byKey.values()];
+}
+
+export function resolveLabelSelection(choice, customInput = "", existingOptions = []) {
+  const rawChoice = String(choice ?? "");
+  if (rawChoice === "" || rawChoice === NO_PHOTO_LABEL) {
+    return { ok: true, value: "" };
+  }
+  const rawValue = rawChoice === NEW_PHOTO_LABEL ? normalizePhotoCategory(customInput) : normalizePhotoCategory(rawChoice);
+  if (!rawValue) {
+    return { ok: false, error: "Enter a new label name or select No label." };
+  }
+  if (rawValue.length > MAX_PHOTO_LABEL_LENGTH) {
+    return { ok: false, error: `Gallery label must be at most ${MAX_PHOTO_LABEL_LENGTH} characters.` };
+  }
+  const lower = rawValue.toLowerCase();
+  for (const opt of Array.isArray(existingOptions) ? existingOptions : []) {
+    const candidate = normalizePhotoCategory(typeof opt === "string" ? opt : opt?.value);
+    if (candidate && candidate.toLowerCase() === lower) {
+      return { ok: true, value: candidate };
+    }
+  }
+  return { ok: true, value: rawValue };
+}
+
+export function filterAdminPhotos(photos, { search = "", label = "all", visibility = "all" } = {}) {
+  const list = Array.isArray(photos) ? photos : [];
+  const q = String(search || "").trim().toLowerCase();
+  const labelFilter = String(label || "all").trim();
+  const labelLower = labelFilter.toLowerCase();
+  const visFilter = String(visibility || "all").trim().toLowerCase();
+
+  return list.filter(photo => {
+    if (visFilter === "visible" && !photo?.enabled) return false;
+    if (visFilter === "hidden" && Boolean(photo?.enabled)) return false;
+
+    const cat = normalizePhotoCategory(photo?.category);
+    if (labelFilter && labelFilter !== "all") {
+      if (labelFilter === NO_PHOTO_LABEL) {
+        if (cat !== "") return false;
+      } else if (cat.toLowerCase() !== labelLower) {
+        return false;
+      }
+    }
+
+    if (q) {
+      const alt = String(photo?.alt || "").toLowerCase();
+      if (!alt.includes(q) && !cat.toLowerCase().includes(q)) return false;
+    }
+
+    return true;
+  });
+}
+
+export function paginateList(items, page = 1, pageSize = 12) {
+  const list = Array.isArray(items) ? items : [];
+  const safeSize = Math.max(1, Number.parseInt(pageSize, 10) || 12);
+  const total = list.length;
+  const totalPages = Math.max(1, Math.ceil(total / safeSize));
+  const requested = Number.parseInt(page, 10) || 1;
+  const safePage = Math.min(totalPages, Math.max(1, requested));
+  const startIdx = (safePage - 1) * safeSize;
+  const slice = list.slice(startIdx, startIdx + safeSize);
+  return {
+    items: slice,
+    page: safePage,
+    pageSize: safeSize,
+    total,
+    totalPages,
+    start: total === 0 ? 0 : startIdx + 1,
+    end: total === 0 ? 0 : startIdx + slice.length
+  };
 }
 
 export function filterPhotosByLabels(photos, selectedLabels) {

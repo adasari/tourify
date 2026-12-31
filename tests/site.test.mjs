@@ -28,9 +28,15 @@ import {
   validateSiteLabels,
   NO_PHOTO_LABEL,
   NO_PHOTO_LABEL_TEXT,
+  NEW_PHOTO_LABEL,
+  MAX_PHOTO_LABEL_LENGTH,
   normalizePhotoCategory,
   collectPhotoLabelOptions,
+  collectAdminPhotoLabelOptions,
+  resolveLabelSelection,
   filterPhotosByLabels,
+  filterAdminPhotos,
+  paginateList,
   filterPackagesByCategories,
   parsePackageHash,
   MAX_PHOTOS,
@@ -711,6 +717,61 @@ test("parsePackageHash extracts deep-linked package IDs cleanly", () => {
   assert.equal(parsePackageHash("#package="), "");
   assert.equal(parsePackageHash(""), "");
   assert.equal(parsePackageHash(null), "");
+});
+
+test("admin photo helpers collect deduplicated labels, resolve + Create new label, filter, and paginate", () => {
+  const photos = [
+    { id: "p1", alt: "River sunrise boat", category: "Boats & River", enabled: true },
+    { id: "p2", alt: "Bamboo cottages at Papikondalu", category: "Accommodation", enabled: true },
+    { id: "p3", alt: "Evening river cruise", category: "  boats & river ", enabled: false },
+    { id: "p4", alt: "Unlabeled pier view", category: "", enabled: true }
+  ];
+
+  // Collects photo labels case-insensitively with counts, and appends unused package categories with count 0
+  const opts = collectAdminPhotoLabelOptions(photos, ["Accommodation", "Day Cruises", "  "]);
+  assert.deepEqual(opts, [
+    { value: "Boats & River", label: "Boats & River", count: 2 },
+    { value: "Accommodation", label: "Accommodation", count: 1 },
+    { value: "Day Cruises", label: "Day Cruises", count: 0 }
+  ]);
+
+  // resolveLabelSelection handles no-label, existing choice, new label, case-insensitive dedup, and validation
+  assert.deepEqual(resolveLabelSelection("", "", opts), { ok: true, value: "" });
+  assert.deepEqual(resolveLabelSelection("Accommodation", "", opts), { ok: true, value: "Accommodation" });
+  assert.deepEqual(resolveLabelSelection(NEW_PHOTO_LABEL, "  Sunset Cruise  ", opts), { ok: true, value: "Sunset Cruise" });
+  assert.deepEqual(resolveLabelSelection(NEW_PHOTO_LABEL, "boats & river", opts), { ok: true, value: "Boats & River" });
+  assert.equal(resolveLabelSelection(NEW_PHOTO_LABEL, "   ", opts).ok, false);
+  assert.equal(resolveLabelSelection(NEW_PHOTO_LABEL, "x".repeat(MAX_PHOTO_LABEL_LENGTH + 1), opts).ok, false);
+
+  // filterAdminPhotos combines search, label (named + unlabeled), and visibility
+  assert.deepEqual(filterAdminPhotos(photos, {}).map(p => p.id), ["p1", "p2", "p3", "p4"]);
+  assert.deepEqual(filterAdminPhotos(photos, { label: "Boats & River" }).map(p => p.id), ["p1", "p3"]);
+  assert.deepEqual(filterAdminPhotos(photos, { label: NO_PHOTO_LABEL }).map(p => p.id), ["p4"]);
+  assert.deepEqual(filterAdminPhotos(photos, { visibility: "hidden" }).map(p => p.id), ["p3"]);
+  assert.deepEqual(filterAdminPhotos(photos, { visibility: "visible", search: "cottages" }).map(p => p.id), ["p2"]);
+  assert.deepEqual(filterAdminPhotos(photos, { search: "boats" }).map(p => p.id), ["p1", "p3"]);
+
+  // paginateList clamps out-of-range pages and computes inclusive start/end ranges
+  const many = Array.from({ length: 26 }, (_, i) => ({ id: `p${i + 1}` }));
+  const pg1 = paginateList(many, 1, 12);
+  assert.equal(pg1.page, 1);
+  assert.equal(pg1.totalPages, 3);
+  assert.equal(pg1.start, 1);
+  assert.equal(pg1.end, 12);
+  assert.equal(pg1.items.length, 12);
+
+  const pgClamped = paginateList(many, 99, 12);
+  assert.equal(pgClamped.page, 3);
+  assert.equal(pgClamped.start, 25);
+  assert.equal(pgClamped.end, 26);
+  assert.deepEqual(pgClamped.items.map(p => p.id), ["p25", "p26"]);
+
+  const pgEmpty = paginateList([], 2, 12);
+  assert.equal(pgEmpty.page, 1);
+  assert.equal(pgEmpty.totalPages, 1);
+  assert.equal(pgEmpty.start, 0);
+  assert.equal(pgEmpty.end, 0);
+  assert.deepEqual(pgEmpty.items, []);
 });
 
 

@@ -2,10 +2,12 @@ import { createApp } from "/assets/vendor/vue.esm-browser.prod.js";
 import {
   applySiteTheme,
   buildTimeOptions,
+  collectAdminPhotoLabelOptions,
   DEFAULT_SITE_FEATURES,
   DEFAULT_SITE_LABELS,
   DEFAULT_SITE_SECTIONS,
   DEFAULT_SITE_THEME,
+  filterAdminPhotos,
   formatPackageTiming,
   formatPackageType,
   formatPersonsLabel,
@@ -17,10 +19,15 @@ import {
   MAX_ITINERARY_DAYS,
   MAX_PRICING_TIERS,
   MAX_STOPS_PER_DAY,
+  NEW_PHOTO_LABEL,
+  NO_PHOTO_LABEL,
+  normalizePhotoCategory,
   PACKAGE_TYPES,
   packageCoverSrc,
+  paginateList,
   parsePackageTiming,
   phoneDigits,
+  resolveLabelSelection,
   resolveLogoIcon,
   resolveSiteFeatures,
   resolveSiteLabels,
@@ -213,6 +220,10 @@ function emptyTestimonialForm() {
   return { id: "", quote: "", author: "", meta: "", rating: 5, active: true };
 }
 
+function emptyPhotoForm() {
+  return { id: "", src: "", alt: "", labelChoice: "", newLabel: "", enabled: true };
+}
+
 function assetUrl(src) {
   if (!src) return "";
   return src.startsWith("/") || /^https?:\/\//i.test(src) ? src : `/${src}`;
@@ -288,7 +299,23 @@ createApp({
 
       // Photos
       photos: [],
-      uploadPhotoCategory: "",
+      noPhotoLabelValue: NO_PHOTO_LABEL,
+      newPhotoLabelValue: NEW_PHOTO_LABEL,
+      uploadPhotoLabelChoice: "",
+      uploadPhotoNewLabel: "",
+      photosUploading: false,
+      photoSearch: "",
+      photoLabelFilter: "all",
+      photoVisibilityFilter: "all",
+      photoPage: 1,
+      photoPageSize: 12,
+      selectedPhotoIds: [],
+      bulkPhotoLabelChoice: "__pick__",
+      bulkPhotoNewLabel: "",
+      bulkPhotoBusy: false,
+      photoForm: emptyPhotoForm(),
+      photoFormError: "",
+      photoSaving: false,
 
       // Testimonials & modal
       testimonials: [],
@@ -345,20 +372,102 @@ createApp({
       return options;
     },
 
-    photoCategorySuggestions() {
-      const seen = new Set();
-      const labels = [];
-      const add = raw => {
-        const val = String(raw || "").trim();
-        if (!val) return;
-        const key = val.toLowerCase();
-        if (seen.has(key)) return;
-        seen.add(key);
-        labels.push(val);
-      };
-      for (const p of this.photos) add(p.category);
-      for (const c of this.packageCategories) add(c.label);
-      return labels;
+    photoLabelChoices() {
+      return collectAdminPhotoLabelOptions(
+        this.photos,
+        this.packageCategories.map(c => c.label)
+      );
+    },
+
+    photoFilterLabelOptions() {
+      return collectAdminPhotoLabelOptions(this.photos);
+    },
+
+    photoCounts() {
+      let visible = 0;
+      let hidden = 0;
+      let unlabeled = 0;
+      for (const p of this.photos) {
+        if (p.enabled) visible++;
+        else hidden++;
+        if (!normalizePhotoCategory(p.category)) unlabeled++;
+      }
+      return { total: this.photos.length, visible, hidden, unlabeled };
+    },
+
+    photosFilterActive() {
+      return Boolean(
+        this.photoSearch.trim() ||
+        this.photoLabelFilter !== "all" ||
+        this.photoVisibilityFilter !== "all"
+      );
+    },
+
+    filteredPhotos() {
+      return filterAdminPhotos(this.photos, {
+        search: this.photoSearch,
+        label: this.photoLabelFilter,
+        visibility: this.photoVisibilityFilter
+      });
+    },
+
+    photoPagination() {
+      return paginateList(this.filteredPhotos, this.photoPage, this.photoPageSize);
+    },
+
+    paginatedPhotos() {
+      return this.photoPagination.items;
+    },
+
+    photoPageItems() {
+      return buildPageItems(this.photoPagination.page, this.photoPagination.totalPages);
+    },
+
+    photoIndexById() {
+      const map = new Map();
+      this.photos.forEach((p, idx) => map.set(p.id, idx));
+      return map;
+    },
+
+    selectedPhotoIdSet() {
+      return new Set(this.selectedPhotoIds);
+    },
+
+    allPagePhotosSelected() {
+      return this.paginatedPhotos.length > 0 && this.paginatedPhotos.every(p => this.selectedPhotoIdSet.has(p.id));
+    },
+
+    somePagePhotosSelected() {
+      return this.paginatedPhotos.some(p => this.selectedPhotoIdSet.has(p.id));
+    },
+
+    canApplyBulkLabel() {
+      if (!this.selectedPhotoIds.length || this.bulkPhotoBusy) return false;
+      if (this.bulkPhotoLabelChoice === "__pick__") return false;
+      if (this.bulkPhotoLabelChoice === NEW_PHOTO_LABEL) {
+        return Boolean(this.bulkPhotoNewLabel.trim());
+      }
+      return true;
+    },
+
+    photoModalPreviewLabel() {
+      if (this.photoForm.labelChoice === NEW_PHOTO_LABEL) {
+        return this.photoForm.newLabel.trim();
+      }
+      return normalizePhotoCategory(this.photoForm.labelChoice);
+    },
+
+    photoFormDirty() {
+      if (!this.photoForm.id) return false;
+      const orig = this.photos.find(p => p.id === this.photoForm.id);
+      if (!orig) return false;
+      const altChanged = this.photoForm.alt.trim() !== String(orig.alt || "").trim();
+      const enabledChanged = Boolean(this.photoForm.enabled) !== Boolean(orig.enabled);
+      const nextLabel = this.photoForm.labelChoice === NEW_PHOTO_LABEL
+        ? this.photoForm.newLabel.trim()
+        : normalizePhotoCategory(this.photoForm.labelChoice);
+      const labelChanged = nextLabel !== normalizePhotoCategory(orig.category);
+      return altChanged || enabledChanged || labelChanged;
     },
 
     bookingRangeStart() {
@@ -1162,95 +1271,196 @@ createApp({
 
     /* ==================== PHOTOS ==================== */
 
+    syncPhotoSelections() {
+      const validIds = new Set(this.photos.map(p => p.id));
+      this.selectedPhotoIds = this.selectedPhotoIds.filter(id => validIds.has(id));
+
+      const choiceKeys = new Set(this.photoLabelChoices.map(opt => opt.value));
+      if (this.uploadPhotoLabelChoice && this.uploadPhotoLabelChoice !== NEW_PHOTO_LABEL && !choiceKeys.has(this.uploadPhotoLabelChoice)) {
+        this.uploadPhotoLabelChoice = "";
+      }
+      if (this.bulkPhotoLabelChoice && this.bulkPhotoLabelChoice !== "__pick__" && this.bulkPhotoLabelChoice !== NEW_PHOTO_LABEL && !choiceKeys.has(this.bulkPhotoLabelChoice)) {
+        this.bulkPhotoLabelChoice = "__pick__";
+      }
+
+      const filterKeys = new Set(this.photoFilterLabelOptions.map(opt => opt.value));
+      if (this.photoLabelFilter !== "all") {
+        const isValidUnlabeled = this.photoLabelFilter === NO_PHOTO_LABEL && this.photoCounts.unlabeled > 0;
+        if (!isValidUnlabeled && !filterKeys.has(this.photoLabelFilter)) {
+          this.photoLabelFilter = "all";
+        }
+      }
+
+      const totalPages = Math.max(1, Math.ceil(this.filteredPhotos.length / Math.max(1, this.photoPageSize)));
+      if (this.photoPage > totalPages) this.photoPage = totalPages;
+    },
+
     async loadPhotos() {
       const data = await api("/api/admin/photos");
       this.photos = data.photos || [];
+      this.syncPhotoSelections();
+    },
+
+    onUploadLabelChoiceChange() {
+      if (this.uploadPhotoLabelChoice === NEW_PHOTO_LABEL) {
+        this.$nextTick(() => this.$refs.uploadNewLabelInput?.focus());
+      } else {
+        this.uploadPhotoNewLabel = "";
+      }
+    },
+
+    onPhotoModalLabelChoiceChange() {
+      if (this.photoForm.labelChoice === NEW_PHOTO_LABEL) {
+        this.$nextTick(() => this.$refs.photoModalNewLabelInput?.focus());
+      } else {
+        this.photoForm.newLabel = "";
+      }
+    },
+
+    onBulkLabelChoiceChange() {
+      if (this.bulkPhotoLabelChoice === NEW_PHOTO_LABEL) {
+        this.$nextTick(() => this.$refs.bulkNewLabelInput?.focus());
+      } else {
+        this.bulkPhotoNewLabel = "";
+      }
+    },
+
+    onPhotoFilterChange() {
+      this.photoPage = 1;
+    },
+
+    clearPhotoFilters() {
+      this.photoSearch = "";
+      this.photoLabelFilter = "all";
+      this.photoVisibilityFilter = "all";
+      this.photoPage = 1;
+    },
+
+    goToPhotoPage(page) {
+      const target = Math.max(1, Math.min(this.photoPagination.totalPages, Number(page) || 1));
+      this.photoPage = target;
+    },
+
+    onPhotoPageSizeChange() {
+      this.photoPage = 1;
     },
 
     async uploadPhotos(event) {
       const files = [...(event.target.files || [])];
       event.target.value = "";
       if (!files.length) return;
-      const category = this.uploadPhotoCategory.trim();
+      const resolved = resolveLabelSelection(
+        this.uploadPhotoLabelChoice,
+        this.uploadPhotoNewLabel,
+        this.photoLabelChoices
+      );
+      if (!resolved.ok) {
+        this.showToast(resolved.error, true);
+        this.$nextTick(() => this.$refs.uploadNewLabelInput?.focus());
+        return;
+      }
+      const category = resolved.value;
+      const createdNew = this.uploadPhotoLabelChoice === NEW_PHOTO_LABEL && Boolean(category);
+      this.photosUploading = true;
       let uploaded = 0;
-      for (const file of files) {
-        try {
-          await uploadPhotoFile(file, "home", category);
-          uploaded++;
-        } catch (err) {
-          this.showToast(`${file.name}: ${err.message}`, true);
+      try {
+        for (const file of files) {
+          try {
+            await uploadPhotoFile(file, "home", category);
+            uploaded++;
+          } catch (err) {
+            this.showToast(`${file.name}: ${err.message}`, true);
+          }
         }
-      }
-      if (uploaded > 0) {
-        const labelNote = category ? ` with label "${category}"` : "";
-        this.showToast(`Uploaded ${uploaded} photo${uploaded === 1 ? "" : "s"}${labelNote}.`);
-        await this.loadPhotos();
+        if (uploaded > 0) {
+          const labelNote = category ? ` with label "${category}"` : "";
+          this.showToast(`Uploaded ${uploaded} photo${uploaded === 1 ? "" : "s"}${labelNote}.`);
+          await this.loadPhotos();
+          if (createdNew) {
+            this.uploadPhotoLabelChoice = category;
+            this.uploadPhotoNewLabel = "";
+          }
+        }
+      } finally {
+        this.photosUploading = false;
       }
     },
 
-    async togglePhotoEnabled(photo, event) {
-      const nextVal = event.target.checked;
+    openPhotoModal(photo) {
+      if (!photo) return;
+      this.photoFormError = "";
+      const currentLabel = normalizePhotoCategory(photo.category);
+      const matched = this.photoLabelChoices.find(
+        opt => opt.value.toLowerCase() === currentLabel.toLowerCase()
+      );
+      this.photoForm = {
+        id: photo.id,
+        src: photo.src,
+        alt: photo.alt || "",
+        labelChoice: matched ? matched.value : currentLabel ? NEW_PHOTO_LABEL : "",
+        newLabel: matched ? "" : currentLabel,
+        enabled: Boolean(photo.enabled)
+      };
+      if (!this.$refs.photoDialog.open) this.$refs.photoDialog.showModal();
+    },
+
+    async savePhotoModal() {
+      this.photoFormError = "";
+      const f = this.photoForm;
+      const nextAlt = f.alt.trim();
+      if (!nextAlt) {
+        this.photoFormError = "Please enter a caption / alt text for this photo.";
+        return;
+      }
+      const resolved = resolveLabelSelection(f.labelChoice, f.newLabel, this.photoLabelChoices);
+      if (!resolved.ok) {
+        this.photoFormError = resolved.error;
+        this.$nextTick(() => this.$refs.photoModalNewLabelInput?.focus());
+        return;
+      }
+      this.photoSaving = true;
       try {
-        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { enabled: nextVal }));
-        photo.enabled = nextVal;
-        this.showToast(nextVal ? "Photo shown on Home & Gallery." : "Photo hidden from Home & Gallery.");
+        const updated = await api(
+          `/api/admin/photos/${encodeURIComponent(f.id)}`,
+          jsonRequest("PATCH", {
+            alt: nextAlt,
+            category: resolved.value,
+            enabled: Boolean(f.enabled)
+          })
+        );
+        const idx = this.photos.findIndex(p => p.id === f.id);
+        if (idx !== -1) {
+          this.photos.splice(idx, 1, { ...this.photos[idx], ...updated });
+        }
+        this.syncPhotoSelections();
+        this.$refs.photoDialog.close();
+        this.showToast("Photo details saved.");
       } catch (err) {
-        event.target.checked = Boolean(photo.enabled);
+        this.photoFormError = err.message;
+      } finally {
+        this.photoSaving = false;
+      }
+    },
+
+    async togglePhotoVisible(photo) {
+      const nextVal = !photo.enabled;
+      try {
+        const updated = await api(
+          `/api/admin/photos/${encodeURIComponent(photo.id)}`,
+          jsonRequest("PATCH", { enabled: nextVal })
+        );
+        photo.enabled = updated.enabled ?? nextVal;
+        this.showToast(photo.enabled ? "Photo shown on Home & Gallery." : "Photo hidden from Home & Gallery.");
+      } catch (err) {
         this.showToast(err.message, true);
       }
     },
 
-    async updatePhotoAlt(photo, event) {
-      const nextAlt = event.target.value.trim();
-      if (!nextAlt) { event.target.value = photo.alt; return; }
-      try {
-        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { alt: nextAlt }));
-        photo.alt = nextAlt;
-        this.showToast("Photo caption updated.");
-      } catch (err) {
-        event.target.value = photo.alt;
-        this.showToast(err.message, true);
-      }
-    },
-
-    async updatePhotoCategory(photo, event) {
-      const nextCategory = event.target.value.trim();
-      try {
-        const updated = await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { category: nextCategory }));
-        photo.category = updated.category ?? nextCategory;
-        event.target.value = photo.category;
-        this.showToast(photo.category ? `Gallery label set to "${photo.category}".` : "Gallery label cleared (No label).");
-      } catch (err) {
-        event.target.value = photo.category || "";
-        this.showToast(err.message, true);
-      }
-    },
-
-    async clearPhotoCategory(photo) {
-      try {
-        const updated = await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { category: "" }));
-        photo.category = updated.category ?? "";
-        this.showToast("Gallery label cleared (No label).");
-      } catch (err) {
-        this.showToast(err.message, true);
-      }
-    },
-
-    async updatePhotoFolder(photo, event) {
-      const nextFolder = event.target.value;
-      try {
-        await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, jsonRequest("PATCH", { folder: nextFolder }));
-        photo.folder = nextFolder;
-        this.showToast("Photo placement updated.");
-      } catch (err) {
-        event.target.value = photo.folder;
-        this.showToast(err.message, true);
-      }
-    },
-
-    async movePhoto(index, delta) {
+    async movePhotoById(photoId, delta) {
+      if (this.photosFilterActive) return;
+      const index = this.photos.findIndex(p => p.id === photoId);
       const target = index + delta;
-      if (target < 0 || target >= this.photos.length) return;
+      if (index < 0 || target < 0 || target >= this.photos.length) return;
       const next = [...this.photos];
       [next[index], next[target]] = [next[target], next[index]];
       try {
@@ -1263,13 +1473,174 @@ createApp({
     },
 
     async deletePhoto(photo) {
-      if (!window.confirm(`Delete photo "${photo.alt}"?`)) return;
+      const lockKey = `photo:${photo.id}`;
+      if (inFlightDeletes.has(lockKey)) return;
+      if (!window.confirm(`Delete photo "${photo.alt}"? This permanently removes the image.`)) return;
+      inFlightDeletes.add(lockKey);
       try {
         await api(`/api/admin/photos/${encodeURIComponent(photo.id)}`, { method: "DELETE" });
+        if (this.photoForm.id === photo.id && this.$refs.photoDialog?.open) {
+          this.$refs.photoDialog.close();
+        }
         this.showToast("Photo deleted.");
         await this.loadPhotos();
       } catch (err) {
         this.showToast(err.message, true);
+      } finally {
+        inFlightDeletes.delete(lockKey);
+      }
+    },
+
+    togglePhotoSelected(photoId) {
+      const idx = this.selectedPhotoIds.indexOf(photoId);
+      if (idx === -1) {
+        this.selectedPhotoIds = [...this.selectedPhotoIds, photoId];
+      } else {
+        this.selectedPhotoIds = this.selectedPhotoIds.filter(id => id !== photoId);
+      }
+    },
+
+    toggleSelectPagePhotos() {
+      const pageIds = this.paginatedPhotos.map(p => p.id);
+      if (this.allPagePhotosSelected) {
+        const removeSet = new Set(pageIds);
+        this.selectedPhotoIds = this.selectedPhotoIds.filter(id => !removeSet.has(id));
+      } else {
+        const next = new Set(this.selectedPhotoIds);
+        for (const id of pageIds) next.add(id);
+        this.selectedPhotoIds = [...next];
+      }
+    },
+
+    selectAllFilteredPhotos() {
+      const next = new Set(this.selectedPhotoIds);
+      for (const p of this.filteredPhotos) next.add(p.id);
+      this.selectedPhotoIds = [...next];
+    },
+
+    clearPhotoSelection() {
+      this.selectedPhotoIds = [];
+      this.bulkPhotoLabelChoice = "__pick__";
+      this.bulkPhotoNewLabel = "";
+    },
+
+    async applyBulkPhotoLabel() {
+      if (!this.selectedPhotoIds.length || this.bulkPhotoBusy || this.bulkPhotoLabelChoice === "__pick__") return;
+      const resolved = resolveLabelSelection(
+        this.bulkPhotoLabelChoice,
+        this.bulkPhotoNewLabel,
+        this.photoLabelChoices
+      );
+      if (!resolved.ok) {
+        this.showToast(resolved.error, true);
+        this.$nextTick(() => this.$refs.bulkNewLabelInput?.focus());
+        return;
+      }
+      const nextCategory = resolved.value;
+      const targetIds = [...this.selectedPhotoIds];
+      this.bulkPhotoBusy = true;
+      let updatedCount = 0;
+      let firstError = "";
+      try {
+        for (const id of targetIds) {
+          const photo = this.photos.find(p => p.id === id);
+          if (!photo) continue;
+          if (normalizePhotoCategory(photo.category) === nextCategory) {
+            updatedCount++;
+            continue;
+          }
+          try {
+            const updated = await api(
+              `/api/admin/photos/${encodeURIComponent(id)}`,
+              jsonRequest("PATCH", { category: nextCategory })
+            );
+            photo.category = updated.category ?? nextCategory;
+            updatedCount++;
+          } catch (err) {
+            if (!firstError) firstError = err.message;
+          }
+        }
+        this.bulkPhotoLabelChoice = "__pick__";
+        this.bulkPhotoNewLabel = "";
+        this.syncPhotoSelections();
+        const labelDesc = nextCategory ? `"${nextCategory}"` : "No label";
+        if (firstError) {
+          this.showToast(`Updated ${updatedCount} of ${targetIds.length} photos (${firstError}).`, true);
+        } else {
+          this.showToast(`Set label ${labelDesc} on ${updatedCount} photo${updatedCount === 1 ? "" : "s"}.`);
+        }
+      } finally {
+        this.bulkPhotoBusy = false;
+      }
+    },
+
+    async applyBulkPhotoVisibility(nextEnabled) {
+      if (!this.selectedPhotoIds.length || this.bulkPhotoBusy) return;
+      const targetIds = [...this.selectedPhotoIds];
+      this.bulkPhotoBusy = true;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      let firstError = "";
+      try {
+        for (const id of targetIds) {
+          const photo = this.photos.find(p => p.id === id);
+          if (!photo || Boolean(photo.enabled) === nextEnabled) continue;
+          try {
+            const updated = await api(
+              `/api/admin/photos/${encodeURIComponent(id)}`,
+              jsonRequest("PATCH", { enabled: nextEnabled })
+            );
+            photo.enabled = updated.enabled ?? nextEnabled;
+            updatedCount++;
+          } catch (err) {
+            skippedCount++;
+            if (!firstError) firstError = err.message;
+          }
+        }
+        this.syncPhotoSelections();
+        const verb = nextEnabled ? "Shown" : "Hidden";
+        if (skippedCount > 0) {
+          this.showToast(`${verb} ${updatedCount} photo${updatedCount === 1 ? "" : "s"}; ${skippedCount} skipped (${firstError}).`, true);
+        } else if (updatedCount === 0) {
+          this.showToast(nextEnabled ? "Selected photos are already visible." : "Selected photos are already hidden.");
+        } else {
+          this.showToast(`${verb} ${updatedCount} photo${updatedCount === 1 ? "" : "s"}.`);
+        }
+      } finally {
+        this.bulkPhotoBusy = false;
+      }
+    },
+
+    async deleteSelectedPhotos() {
+      if (!this.selectedPhotoIds.length || this.bulkPhotoBusy) return;
+      const targetIds = [...this.selectedPhotoIds];
+      const count = targetIds.length;
+      if (!window.confirm(`Delete ${count} selected photo${count === 1 ? "" : "s"}? This permanently removes the image file${count === 1 ? "" : "s"}.`)) {
+        return;
+      }
+      this.bulkPhotoBusy = true;
+      let deletedCount = 0;
+      const failedIds = [];
+      let firstError = "";
+      try {
+        for (const id of targetIds) {
+          try {
+            await api(`/api/admin/photos/${encodeURIComponent(id)}`, { method: "DELETE" });
+            deletedCount++;
+          } catch (err) {
+            failedIds.push(id);
+            if (!firstError) firstError = err.message;
+          }
+        }
+        await this.loadPhotos();
+        this.selectedPhotoIds = failedIds.filter(id => this.photos.some(p => p.id === id));
+        if (failedIds.length > 0) {
+          this.showToast(`Deleted ${deletedCount} of ${count} photos. ${failedIds.length} kept (${firstError}).`, true);
+        } else {
+          this.showToast(`Deleted ${deletedCount} photo${deletedCount === 1 ? "" : "s"}.`);
+        }
+      } finally {
+        this.bulkPhotoBusy = false;
       }
     },
 

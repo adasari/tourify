@@ -483,74 +483,206 @@
           <div class="panel-toolbar">
             <div>
               <h2>Photos &amp; Gallery</h2>
-              <p class="panel-subtitle">Upload JPG, PNG, or WebP photos (up to 12 MB each). Attach an optional gallery label to let visitors filter photo ribbons, or leave blank for No label.</p>
+              <p class="panel-subtitle">Upload JPG, PNG, or WebP photos (up to 12 MB each). Click any photo to edit its caption, gallery label, or visibility.</p>
             </div>
             <div class="photo-upload-controls">
               <label class="upload-category-field">
-                <span>Label for upload</span>
-                <input
+                <span>Upload label</span>
+                <select
                   id="photo-upload-category"
+                  v-model="uploadPhotoLabelChoice"
+                  @change="onUploadLabelChoiceChange"
+                  aria-label="Gallery label for uploaded photos"
+                >
+                  <option value="">No label</option>
+                  <option v-for="opt in photoLabelChoices" :key="opt.value" :value="opt.value">
+                    {{ opt.count ? opt.label + ' (' + opt.count + ')' : opt.label }}
+                  </option>
+                  <option :value="newPhotoLabelValue">+ Create new label…</option>
+                </select>
+              </label>
+              <label class="upload-category-field upload-new-label-field" v-if="uploadPhotoLabelChoice === newPhotoLabelValue">
+                <span>New label</span>
+                <input
+                  ref="uploadNewLabelInput"
+                  id="photo-upload-new-category"
                   type="text"
                   maxlength="40"
-                  list="photo-category-suggestions"
-                  v-model="uploadPhotoCategory"
-                  placeholder="None (no label)"
+                  v-model="uploadPhotoNewLabel"
+                  placeholder="e.g. Sunset Cruise"
                 >
               </label>
-              <label class="button button-small upload-label">
+              <label class="button button-small upload-label" :class="{ 'is-busy': photosUploading }">
                 <svg aria-hidden="true"><use href="/assets/shared/icons.svg#upload"></use></svg>
-                <span>Upload photos</span>
-                <input id="photo-upload-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden @change="uploadPhotos">
+                <span>{{ photosUploading ? 'Uploading…' : 'Upload photos' }}</span>
+                <input id="photo-upload-input" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden :disabled="photosUploading" @change="uploadPhotos">
               </label>
             </div>
           </div>
-          <datalist id="photo-category-suggestions">
-            <option v-for="label in photoCategorySuggestions" :key="label" :value="label"></option>
-          </datalist>
-          <div class="photos-admin-grid" id="photos-admin-grid">
-            <article v-for="(photo, idx) in photos" :key="photo.id" class="photo-admin-card">
+
+          <div class="photos-toolbar-single" aria-label="Filter photos">
+            <label class="search-field photos-search">
+              <svg aria-hidden="true"><use href="/assets/shared/icons.svg#search"></use></svg>
+              <input
+                id="photo-search"
+                type="search"
+                v-model="photoSearch"
+                @input="onPhotoFilterChange"
+                placeholder="Search caption or label…"
+                aria-label="Search photos by caption or label"
+              >
+            </label>
+
+            <label class="inline-select photos-filter-select">
+              <span class="sr-only">Filter by gallery label</span>
+              <select id="photo-label-filter" v-model="photoLabelFilter" @change="onPhotoFilterChange" aria-label="Filter photos by gallery label">
+                <option value="all">All labels ({{ photoCounts.total }})</option>
+                <option v-for="opt in photoFilterLabelOptions" :key="opt.value" :value="opt.value">
+                  {{ opt.label }} ({{ opt.count }})
+                </option>
+                <option v-if="photoCounts.unlabeled > 0" :value="noPhotoLabelValue">No label ({{ photoCounts.unlabeled }})</option>
+              </select>
+            </label>
+
+            <label class="inline-select photos-filter-select">
+              <span class="sr-only">Filter by visibility</span>
+              <select id="photo-visibility-filter" v-model="photoVisibilityFilter" @change="onPhotoFilterChange" aria-label="Filter photos by visibility">
+                <option value="all">All visibility</option>
+                <option value="visible">Visible ({{ photoCounts.visible }})</option>
+                <option value="hidden">Hidden ({{ photoCounts.hidden }})</option>
+              </select>
+            </label>
+
+            <button
+              v-if="photosFilterActive"
+              class="filter-reset-all-btn"
+              id="clear-photo-filters"
+              type="button"
+              @click="clearPhotoFilters"
+            >Reset</button>
+
+            <label class="photo-select-all-toggle" v-if="paginatedPhotos.length > 0">
+              <input
+                id="photo-select-page"
+                type="checkbox"
+                :checked="allPagePhotosSelected"
+                :indeterminate.prop="somePagePhotosSelected && !allPagePhotosSelected"
+                @change="toggleSelectPagePhotos"
+              >
+              <span>Select page</span>
+            </label>
+          </div>
+
+          <div class="photos-bulk-bar" id="photos-bulk-bar" v-if="selectedPhotoIds.length > 0" role="region" aria-label="Bulk photo actions">
+            <div class="photos-bulk-meta">
+              <strong>{{ selectedPhotoIds.length }} selected</strong>
+              <button
+                v-if="selectedPhotoIds.length < filteredPhotos.length"
+                class="filter-reset-link"
+                type="button"
+                @click="selectAllFilteredPhotos"
+              >Select all {{ filteredPhotos.length }} matching</button>
+              <button class="filter-reset-link" type="button" @click="clearPhotoSelection">Clear</button>
+            </div>
+            <div class="photos-bulk-actions">
+              <div class="photos-bulk-label-group">
+                <select
+                  id="bulk-photo-label-select"
+                  v-model="bulkPhotoLabelChoice"
+                  @change="onBulkLabelChoiceChange"
+                  :disabled="bulkPhotoBusy"
+                  aria-label="Choose gallery label for selected photos"
+                >
+                  <option value="__pick__" disabled>Assign label…</option>
+                  <option value="">No label (clear)</option>
+                  <option v-for="opt in photoLabelChoices" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                  <option :value="newPhotoLabelValue">+ Create new label…</option>
+                </select>
+                <input
+                  v-if="bulkPhotoLabelChoice === newPhotoLabelValue"
+                  ref="bulkNewLabelInput"
+                  id="bulk-photo-new-label"
+                  type="text"
+                  maxlength="40"
+                  v-model="bulkPhotoNewLabel"
+                  :disabled="bulkPhotoBusy"
+                  placeholder="New label name"
+                  aria-label="New gallery label name"
+                  @keydown.enter.prevent="applyBulkPhotoLabel"
+                >
+                <button
+                  class="button button-small"
+                  id="apply-bulk-photo-label"
+                  type="button"
+                  :disabled="!canApplyBulkLabel"
+                  @click="applyBulkPhotoLabel"
+                >Apply</button>
+              </div>
+              <button class="button button-outline btn-xs" type="button" :disabled="bulkPhotoBusy" @click="applyBulkPhotoVisibility(true)">Show</button>
+              <button class="button button-outline btn-xs" type="button" :disabled="bulkPhotoBusy" @click="applyBulkPhotoVisibility(false)">Hide</button>
+              <button class="button btn-xs btn-danger" id="delete-selected-photos" type="button" :disabled="bulkPhotoBusy" @click="deleteSelectedPhotos">
+                <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="photos-admin-grid" id="photos-admin-grid" v-if="paginatedPhotos.length > 0">
+            <article
+              v-for="photo in paginatedPhotos"
+              :key="photo.id"
+              :class="['photo-admin-card', { 'is-hidden': !photo.enabled, 'is-selected': selectedPhotoIdSet.has(photo.id) }]"
+            >
               <div class="photo-admin-thumb">
-                <img :src="assetUrl(photo.src)" :alt="photo.alt" loading="lazy">
-                <span :class="['photo-label-chip', { 'is-unlabeled': !photo.category }]">{{ photo.category || 'No label' }}</span>
+                <button
+                  type="button"
+                  class="photo-thumb-trigger"
+                  :aria-label="'Edit photo ' + photo.alt"
+                  @click="openPhotoModal(photo)"
+                >
+                  <img :src="assetUrl(photo.src)" :alt="photo.alt" loading="lazy">
+                </button>
+                <label class="photo-select-check" :title="selectedPhotoIdSet.has(photo.id) ? 'Deselect photo' : 'Select photo'" @click.stop>
+                  <input
+                    type="checkbox"
+                    :checked="selectedPhotoIdSet.has(photo.id)"
+                    :aria-label="'Select photo ' + photo.alt"
+                    @change="togglePhotoSelected(photo.id)"
+                  >
+                </label>
+                <span :class="['photo-vis-badge', photo.enabled ? 'is-visible' : 'is-hidden']">
+                  {{ photo.enabled ? 'Visible' : 'Hidden' }}
+                </span>
+                <span :class="['photo-label-chip', { 'is-unlabeled': !photo.category }]">
+                  {{ photo.category || 'No label' }}
+                </span>
               </div>
               <div class="photo-admin-body">
-                <label class="checkbox-row">
-                  <input type="checkbox" :checked="Boolean(photo.enabled)" @change="togglePhotoEnabled(photo, $event)">
-                  <span>Show on Home &amp; Gallery</span>
-                </label>
-                <label>Caption / Alt text
-                  <input type="text" maxlength="140" :value="photo.alt" @change="updatePhotoAlt(photo, $event)">
-                </label>
-                <label>Gallery label <span class="label-optional">(blank = No label)</span>
-                  <div class="photo-category-input-row">
-                    <input
-                      type="text"
-                      maxlength="40"
-                      list="photo-category-suggestions"
-                      placeholder="None (no label)"
-                      :value="photo.category || ''"
-                      @change="updatePhotoCategory(photo, $event)"
-                    >
-                    <button
-                      v-if="photo.category"
-                      type="button"
-                      class="button button-outline btn-xs"
-                      title="Clear label (set to No label)"
-                      aria-label="Clear photo label"
-                      @click="clearPhotoCategory(photo)"
-                    >×</button>
-                  </div>
-                </label>
-                <label>Placement
-                  <select :value="photo.folder" @change="updatePhotoFolder(photo, $event)">
-                    <option value="home">Home hero</option>
-                    <option value="packages">Packages</option>
-                    <option value="gallery">Gallery</option>
-                  </select>
-                </label>
+                <p class="photo-card-caption" :title="photo.alt">{{ photo.alt }}</p>
                 <div class="photo-admin-actions">
-                  <button class="button button-outline btn-xs" type="button" :disabled="idx === 0" aria-label="Move photo earlier" @click="movePhoto(idx, -1)">↑</button>
-                  <button class="button button-outline btn-xs" type="button" :disabled="idx === photos.length - 1" aria-label="Move photo later" @click="movePhoto(idx, 1)">↓</button>
+                  <button class="button button-outline btn-xs" type="button" @click="openPhotoModal(photo)">
+                    <svg aria-hidden="true"><use href="/assets/shared/icons.svg#edit"></use></svg>
+                    <span>Edit</span>
+                  </button>
+                  <button class="button button-outline btn-xs" type="button" @click="togglePhotoVisible(photo)">
+                    {{ photo.enabled ? 'Hide' : 'Show' }}
+                  </button>
+                  <button
+                    class="button button-outline btn-xs photo-order-btn"
+                    type="button"
+                    :disabled="photosFilterActive || photoIndexById.get(photo.id) === 0"
+                    :title="photosFilterActive ? 'Clear filters to reorder photos' : 'Move earlier'"
+                    aria-label="Move photo earlier"
+                    @click="movePhotoById(photo.id, -1)"
+                  >↑</button>
+                  <button
+                    class="button button-outline btn-xs photo-order-btn"
+                    type="button"
+                    :disabled="photosFilterActive || photoIndexById.get(photo.id) === photos.length - 1"
+                    :title="photosFilterActive ? 'Clear filters to reorder photos' : 'Move later'"
+                    aria-label="Move photo later"
+                    @click="movePhotoById(photo.id, 1)"
+                  >↓</button>
                   <span class="spacer"></span>
                   <button class="button btn-xs btn-danger" type="button" :aria-label="'Delete photo ' + photo.alt" @click="deletePhoto(photo)">
                     <svg aria-hidden="true"><use href="/assets/shared/icons.svg#trash"></use></svg>
@@ -558,6 +690,46 @@
                 </div>
               </div>
             </article>
+          </div>
+
+          <div class="photos-empty-card" v-else>
+            <p v-if="photos.length === 0">No photos uploaded yet. Use “Upload photos” above to add images for your homepage and gallery.</p>
+            <template v-else>
+              <p>No photos match your current filters.</p>
+              <button class="button button-outline button-small" type="button" @click="clearPhotoFilters">Clear filters</button>
+            </template>
+          </div>
+
+          <div class="table-pagination photos-pagination" id="photos-pagination" v-if="filteredPhotos.length > 0">
+            <div class="pagination-meta">
+              <span class="pagination-summary" id="photos-pagination-summary">
+                Showing {{ photoPagination.start }}–{{ photoPagination.end }} of {{ photoPagination.total }}
+                {{ photoPagination.total === 1 ? 'photo' : 'photos' }}<template v-if="photosFilterActive"> (filtered from {{ photos.length }} total)</template>
+              </span>
+              <label class="page-size-select">
+                <span>Per page</span>
+                <select id="photo-page-size" v-model.number="photoPageSize" @change="onPhotoPageSizeChange" aria-label="Photos per page">
+                  <option :value="12">12</option>
+                  <option :value="24">24</option>
+                  <option :value="48">48</option>
+                </select>
+              </label>
+            </div>
+            <nav class="pagination-controls" aria-label="Photos pages" v-if="photoPagination.totalPages > 1">
+              <button class="page-btn" id="photos-prev-page" type="button" :disabled="photoPagination.page <= 1" @click="goToPhotoPage(photoPagination.page - 1)">‹ Prev</button>
+              <template v-for="(item, idx) in photoPageItems" :key="'photo-pg-' + idx + '-' + item">
+                <span v-if="item === '…'" class="page-ellipsis" aria-hidden="true">…</span>
+                <button
+                  v-else
+                  class="page-btn"
+                  :class="{ 'is-active': item === photoPagination.page }"
+                  type="button"
+                  :aria-current="item === photoPagination.page ? 'page' : undefined"
+                  @click="goToPhotoPage(item)"
+                >{{ item }}</button>
+              </template>
+              <button class="page-btn" id="photos-next-page" type="button" :disabled="photoPagination.page >= photoPagination.totalPages" @click="goToPhotoPage(photoPagination.page + 1)">Next ›</button>
+            </nav>
           </div>
         </section>
 
@@ -1494,6 +1666,73 @@
         <div class="modal-footer-bar">
           <button class="button button-outline button-small" id="cancel-testimonial-modal" type="button" @click="$refs.testimonialDialog.close()">Cancel</button>
           <button class="button button-small" type="submit" id="save-testimonial-btn" :disabled="testimonialSaving">Save testimonial</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Photo Edit Modal -->
+    <dialog class="admin-modal" ref="photoDialog" id="photo-modal" aria-labelledby="photo-modal-title" @click.self="$refs.photoDialog.close()">
+      <div class="dialog-heading">
+        <div class="photo-modal-title-wrap">
+          <h3 id="photo-modal-title">Edit Photo</h3>
+          <span class="photo-unsaved-badge" v-if="photoFormDirty">Unsaved changes</span>
+        </div>
+        <button class="button button-outline button-small" id="close-photo-modal" type="button" @click="$refs.photoDialog.close()">Close</button>
+      </div>
+      <form id="photo-edit-form" @submit.prevent="savePhotoModal" novalidate v-if="photoForm.id">
+        <div class="photo-modal-preview">
+          <img :src="assetUrl(photoForm.src)" :alt="photoForm.alt || 'Photo preview'">
+          <span :class="['photo-vis-badge', photoForm.enabled ? 'is-visible' : 'is-hidden']">
+            {{ photoForm.enabled ? 'Visible' : 'Hidden' }}
+          </span>
+          <span :class="['photo-label-chip', { 'is-unlabeled': !photoModalPreviewLabel }]">
+            {{ photoModalPreviewLabel || 'No label' }}
+          </span>
+        </div>
+
+        <label>
+          <span class="photo-field-head">
+            <span>Caption / Alt text</span>
+            <span class="photo-char-count">{{ (photoForm.alt || '').length }}/140</span>
+          </span>
+          <input id="photo-modal-alt" v-model="photoForm.alt" type="text" maxlength="140" placeholder="Describe this photo for visitors and screen readers" required>
+        </label>
+
+        <div class="photo-label-field">
+          <label for="photo-modal-label-select">Gallery label <span class="label-optional">(used by visitors to filter gallery ribbons)</span></label>
+          <select id="photo-modal-label-select" v-model="photoForm.labelChoice" @change="onPhotoModalLabelChoiceChange">
+            <option value="">No label</option>
+            <option v-for="opt in photoLabelChoices" :key="opt.value" :value="opt.value">
+              {{ opt.count ? opt.label + ' (' + opt.count + ')' : opt.label }}
+            </option>
+            <option :value="newPhotoLabelValue">+ Create new label…</option>
+          </select>
+          <div class="photo-new-label-row" v-if="photoForm.labelChoice === newPhotoLabelValue">
+            <input
+              ref="photoModalNewLabelInput"
+              id="photo-modal-new-label"
+              v-model="photoForm.newLabel"
+              type="text"
+              maxlength="40"
+              placeholder="Enter new label (e.g., Boats &amp; River, Sunset Cruise)"
+              required
+            >
+            <span class="photo-new-label-hint">{{ (photoForm.newLabel || '').length }}/40</span>
+          </div>
+        </div>
+
+        <label class="checkbox-row photo-modal-toggle">
+          <input id="photo-modal-enabled" v-model="photoForm.enabled" type="checkbox">
+          <span>Show on Home hero &amp; Photo gallery</span>
+        </label>
+
+        <div id="photo-form-error" class="admin-alert is-error" role="alert" v-if="photoFormError">{{ photoFormError }}</div>
+
+        <div class="modal-footer-bar">
+          <button class="button button-outline button-small" id="cancel-photo-modal" type="button" @click="$refs.photoDialog.close()">Cancel</button>
+          <button class="button button-small" type="submit" id="save-photo-btn" :disabled="photoSaving">
+            {{ photoSaving ? 'Saving…' : 'Save changes' }}
+          </button>
         </div>
       </form>
     </dialog>
