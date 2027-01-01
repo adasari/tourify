@@ -503,6 +503,13 @@ export function packageCoverSrc(item, photos, prefix = "") {
     ? `${prefix}${photo.src}`
     : photo.src;
 }
+
+export function mediaPreviewSrc(src) {
+  const value = String(src || "").trim();
+  if (!value) return "";
+  if (!/^\/?uploads\/[^/?#]+$/.test(value)) return value;
+  return `${value}?variant=preview`;
+}
 const ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
 const PHOTO_PATTERN = /^(assets\/(home|packages|gallery|booking|contact)\/images\/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)|uploads\/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;

@@ -3,6 +3,7 @@ import {
   formatPackageOptionLabel,
   formatPackageType,
   formatPersonsLabel,
+  mediaPreviewSrc,
   packageCoverSrc,
   validateBookingInput
 } from "../../shared/shared.js";
@@ -83,7 +84,7 @@ export const BookingPanelShell = {
         const heroPhoto = (props.config.photos || []).find(p => p.enabled) || props.config.photos?.[0];
         return {
           chosen: null,
-          imageSrc: heroPhoto?.src || "",
+          imageSrc: mediaPreviewSrc(heroPhoto?.src || ""),
           imageAlt: heroPhoto?.alt || business.value.name || "",
           categoryLabel: "",
           capacityLabel: "",
@@ -99,7 +100,7 @@ export const BookingPanelShell = {
       const capacityLabel = chosen.persons ? formatPersonsLabel(chosen.persons) : "";
       return {
         chosen,
-        imageSrc: packageCoverSrc(chosen, props.config.photos || []),
+        imageSrc: mediaPreviewSrc(packageCoverSrc(chosen, props.config.photos || [])),
         imageAlt: photo ? photo.alt : chosen.name,
         categoryLabel,
         capacityLabel,

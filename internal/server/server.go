@@ -648,7 +648,7 @@ func (s *Server) handleUploadPhoto(w http.ResponseWriter, r *http.Request, _ *mo
 		writeError(w, status, err.Error())
 		return
 	}
-	if err := s.store.SaveMediaAsset(asset); err != nil {
+	if err := s.persistMediaWithPreview(asset); err != nil {
 		if errors.Is(err, model.ErrStoreUnavailable) {
 			writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable. Please try again.")
 			return
@@ -656,13 +656,9 @@ func (s *Server) handleUploadPhoto(w http.ResponseWriter, r *http.Request, _ *mo
 		writeError(w, http.StatusInternalServerError, "Could not save uploaded image.")
 		return
 	}
-	if err := writeLocalUploadFile(s.uploadsDir, asset.Filename, asset.Data); err != nil {
-		log.Printf("WARN: could not cache uploaded photo %s locally (%v); image remains persisted in database", asset.Filename, err)
-	}
 	photo, err := s.store.AddPhoto(src, alt, folder, category, enabled)
 	if err != nil {
-		_ = s.store.DeleteMediaAsset(asset.Filename)
-		removeUploadedFile(src, s.uploadsDir)
+		s.deleteMediaWithPreview(src)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -718,12 +714,7 @@ func (s *Server) handleDeletePhoto(w http.ResponseWriter, r *http.Request, _ *mo
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	removeUploadedFile(removed.Src, s.uploadsDir)
-	if name, ok := uploadFilenameFromSrc(removed.Src); ok {
-		if err := s.store.DeleteMediaAsset(name); err != nil {
-			log.Printf("WARN: could not remove media asset %s from database: %v", name, err)
-		}
-	}
+	s.deleteMediaWithPreview(removed.Src)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -826,7 +817,7 @@ func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request, _ *mod
 		writeError(w, status, err.Error())
 		return
 	}
-	if err := s.store.SaveMediaAsset(asset); err != nil {
+	if err := s.persistMediaWithPreview(asset); err != nil {
 		if errors.Is(err, model.ErrStoreUnavailable) {
 			writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable. Please try again.")
 			return
@@ -834,10 +825,41 @@ func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request, _ *mod
 		writeError(w, http.StatusInternalServerError, "Could not save uploaded logo.")
 		return
 	}
-	if err := writeLocalUploadFile(s.uploadsDir, asset.Filename, asset.Data); err != nil {
-		log.Printf("WARN: could not cache uploaded logo %s locally (%v); logo remains persisted in database", asset.Filename, err)
-	}
 	writeJSON(w, http.StatusCreated, map[string]string{"logoUrl": src})
+}
+
+func (s *Server) persistMediaWithPreview(asset model.MediaAsset) error {
+	if err := s.store.SaveMediaAsset(asset); err != nil {
+		return err
+	}
+	if err := writeLocalUploadFile(s.uploadsDir, asset.Filename, asset.Data); err != nil {
+		log.Printf("WARN: could not cache uploaded media %s locally (%v); image remains persisted in database", asset.Filename, err)
+	}
+	if preview, ok := buildPreviewAsset(asset); ok {
+		if err := s.store.SaveMediaAsset(preview); err != nil {
+			log.Printf("WARN: could not save preview asset %s to database (%v)", preview.Filename, err)
+		}
+		if err := writeLocalUploadFile(s.uploadsDir, preview.Filename, preview.Data); err != nil {
+			log.Printf("WARN: could not cache preview asset %s locally (%v)", preview.Filename, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) deleteMediaWithPreview(src string) {
+	removeUploadedFile(src, s.uploadsDir)
+	name, ok := uploadFilenameFromSrc(src)
+	if !ok {
+		return
+	}
+	if err := s.store.DeleteMediaAsset(name); err != nil {
+		log.Printf("WARN: could not remove media asset %s from database: %v", name, err)
+	}
+	if previewName, err := model.PreviewMediaFilename(name); err == nil {
+		if err := s.store.DeleteMediaAsset(previewName); err != nil {
+			log.Printf("WARN: could not remove preview asset %s from database: %v", previewName, err)
+		}
+	}
 }
 
 func (s *Server) handleGetNotifications(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
@@ -1016,14 +1038,31 @@ func (s *Server) handleServeAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 	name, err := model.ValidateMediaFilename(r.PathValue("filename"))
-	if err != nil {
+	if err != nil || model.IsPreviewMediaFilename(name) {
 		http.NotFound(w, r)
 		return
 	}
+
+	variant := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("variant")))
+	if variant != "" && variant != "preview" {
+		http.Error(w, "Invalid image variant.", http.StatusBadRequest)
+		return
+	}
+
+	targetName := name
+	if variant == "preview" {
+		previewName, pErr := model.PreviewMediaFilename(name)
+		if pErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		targetName = previewName
+	}
+
 	// Fast path: serve from local disk cache without hitting the database.
-	if localPath, ok := resolveLocalUploadPath(s.uploadsDir, name); ok {
+	if localPath, ok := resolveLocalUploadPath(s.uploadsDir, targetName); ok {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
-		if ct := contentTypeForExt(filepath.Ext(localPath)); ct != "" {
+		if ct := detectLocalImageContentType(localPath); ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
 		http.ServeFile(w, r, localPath)
@@ -1032,26 +1071,46 @@ func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 
 	// Cache miss (e.g., after Render redeploy or on a fresh instance): fetch from
 	// database once and re-hydrate local disk for subsequent requests.
-	asset, err := s.uploadHydrator.do(name, func() (*model.MediaAsset, error) {
-		if localPath, ok := resolveLocalUploadPath(s.uploadsDir, name); ok {
+	asset, err := s.uploadHydrator.do(targetName, func() (*model.MediaAsset, error) {
+		if localPath, ok := resolveLocalUploadPath(s.uploadsDir, targetName); ok {
 			data, readErr := os.ReadFile(localPath)
 			if readErr == nil && len(data) > 0 {
 				return &model.MediaAsset{
-					Filename:    name,
-					ContentType: model.ContentTypeForMediaFilename(name),
+					Filename:    targetName,
+					ContentType: detectLocalImageContentType(localPath),
 					Data:        data,
 					SizeBytes:   int64(len(data)),
 				}, nil
 			}
 		}
-		fetched, dbErr := s.store.GetMediaAsset(name)
-		if dbErr != nil {
+
+		fetched, dbErr := s.store.GetMediaAsset(targetName)
+		if dbErr == nil {
+			if cacheErr := writeLocalUploadFile(s.uploadsDir, targetName, fetched.Data); cacheErr != nil {
+				log.Printf("WARN: could not hydrate media asset %s to local disk (%v); serving directly from database", targetName, cacheErr)
+			}
+			return fetched, nil
+		}
+		if variant != "preview" || !errors.Is(dbErr, model.ErrNotFound) {
 			return nil, dbErr
 		}
-		if cacheErr := writeLocalUploadFile(s.uploadsDir, name, fetched.Data); cacheErr != nil {
-			log.Printf("WARN: could not hydrate media asset %s to local disk (%v); serving directly from database", name, cacheErr)
+
+		// Preview not persisted yet (e.g., legacy upload created before preview support):
+		// load the original, generate its preview once, persist + cache it, and serve.
+		orig, origErr := s.loadOriginalMediaAsset(name)
+		if origErr != nil {
+			return nil, origErr
 		}
-		return fetched, nil
+		if preview, ok := buildPreviewAsset(*orig); ok {
+			if saveErr := s.store.SaveMediaAsset(preview); saveErr != nil {
+				log.Printf("WARN: could not persist lazily generated preview %s (%v)", preview.Filename, saveErr)
+			}
+			if cacheErr := writeLocalUploadFile(s.uploadsDir, preview.Filename, preview.Data); cacheErr != nil {
+				log.Printf("WARN: could not cache lazily generated preview %s locally (%v)", preview.Filename, cacheErr)
+			}
+			return &preview, nil
+		}
+		return orig, nil
 	})
 	if errors.Is(err, model.ErrNotFound) {
 		http.NotFound(w, r)
@@ -1068,6 +1127,9 @@ func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 
 	ct := asset.ContentType
 	if ct == "" {
+		_, ct = detectImageExt(asset.Data)
+	}
+	if ct == "" {
 		ct = contentTypeForExt(filepath.Ext(name))
 	}
 	if ct != "" {
@@ -1080,7 +1142,29 @@ func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
 			modTime = parsed
 		}
 	}
-	http.ServeContent(w, r, name, modTime, bytes.NewReader(asset.Data))
+	http.ServeContent(w, r, targetName, modTime, bytes.NewReader(asset.Data))
+}
+
+func (s *Server) loadOriginalMediaAsset(name string) (*model.MediaAsset, error) {
+	if localPath, ok := resolveLocalUploadPath(s.uploadsDir, name); ok {
+		data, err := os.ReadFile(localPath)
+		if err == nil && len(data) > 0 {
+			return &model.MediaAsset{
+				Filename:    name,
+				ContentType: detectLocalImageContentType(localPath),
+				Data:        data,
+				SizeBytes:   int64(len(data)),
+			}, nil
+		}
+	}
+	fetched, err := s.store.GetMediaAsset(name)
+	if err != nil {
+		return nil, err
+	}
+	if cacheErr := writeLocalUploadFile(s.uploadsDir, name, fetched.Data); cacheErr != nil {
+		log.Printf("WARN: could not hydrate media asset %s to local disk (%v)", name, cacheErr)
+	}
+	return fetched, nil
 }
 
 func (s *Server) serveVerifiedFile(w http.ResponseWriter, r *http.Request, targetPath, allowedBase string) {

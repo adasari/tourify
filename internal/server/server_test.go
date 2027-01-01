@@ -6,6 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -1821,5 +1825,279 @@ func TestUploadLocalCacheAndDBFallbackHydration(t *testing.T) {
 	legacyResp.Body.Close()
 	if legacyResp.StatusCode != http.StatusOK || !bytes.Equal(legacyBytes, tinyPNG) {
 		t.Fatalf("expected 200 for legacy local-only upload, got %d", legacyResp.StatusCode)
+	}
+}
+
+func makeTestOpaquePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8((x * 255) / w),
+				G: uint8((y * 255) / h),
+				B: uint8(((x + y) * 127) / (w + h)),
+				A: 255,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode opaque png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestTransparentPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	// Leave outer corners fully transparent, draw an opaque badge in the center.
+	for y := h / 4; y < (3*h)/4; y++ {
+		for x := w / 4; x < (3*w)/4; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 30, G: 120, B: 200, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode transparent png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestExifRotatedJPEG(t *testing.T, w, h int, orientation uint16) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8((x * 200) / w), G: uint8((y * 200) / h), B: 90, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := jpeg.Encode(&raw, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("encode jpeg: %v", err)
+	}
+	jb := raw.Bytes()
+	if len(jb) < 2 || jb[0] != 0xFF || jb[1] != 0xD8 {
+		t.Fatalf("unexpected jpeg header")
+	}
+	// Minimal big-endian APP1 EXIF segment carrying tag 0x0112 (Orientation).
+	tiff := []byte{
+		'E', 'x', 'i', 'f', 0x00, 0x00,
+		'M', 'M', 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+		0x00, 0x01, // 1 IFD0 entry
+		0x01, 0x12, // tag = Orientation
+		0x00, 0x03, // type = SHORT
+		0x00, 0x00, 0x00, 0x01, // count = 1
+		byte(orientation >> 8), byte(orientation), 0x00, 0x00, // value
+		0x00, 0x00, 0x00, 0x00, // next IFD offset = 0
+	}
+	segLen := len(tiff) + 2
+	var out bytes.Buffer
+	out.Write(jb[:2])
+	out.Write([]byte{0xFF, 0xE1, byte(segLen >> 8), byte(segLen)})
+	out.Write(tiff)
+	out.Write(jb[2:])
+	return out.Bytes()
+}
+
+func TestUploadPreviewVariantGenerationHydrationAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	uploadsDir := filepath.Join(dir, "uploads")
+	st, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "preview.db")), sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	srv, err := New(Config{
+		Store:      st,
+		Auth:       authSvc,
+		RootDir:    staticRoot,
+		UploadsDir: uploadsDir,
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	uploadPhoto := func(alt, contentType string, payload []byte) model.Photo {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?alt="+alt+"&folder=gallery", bytes.NewReader(payload))
+		req.Header.Set("Origin", ts.URL)
+		req.Header.Set("Content-Type", contentType)
+		r, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("upload %s: %v", alt, err)
+		}
+		defer r.Body.Close()
+		body, _ := io.ReadAll(r.Body)
+		if r.StatusCode != http.StatusCreated {
+			t.Fatalf("upload %s failed: %d %s", alt, r.StatusCode, string(body))
+		}
+		var p model.Photo
+		if err := json.Unmarshal(body, &p); err != nil {
+			t.Fatalf("decode photo %s: %v", alt, err)
+		}
+		return p
+	}
+
+	// 1. Large opaque PNG (1600x1000) -> 600x375 JPEG preview stored locally and in DB
+	opaquePNG := makeTestOpaquePNG(t, 1600, 1000)
+	opaquePhoto := uploadPhoto("River+Sunset", "image/png", opaquePNG)
+	opaqueName := strings.TrimPrefix(opaquePhoto.Src, "uploads/")
+	opaquePreviewName, err := model.PreviewMediaFilename(opaqueName)
+	if err != nil {
+		t.Fatalf("preview filename: %v", err)
+	}
+
+	prevResp, err := http.Get(ts.URL + "/" + opaquePhoto.Src + "?variant=preview")
+	if err != nil {
+		t.Fatalf("fetch opaque preview: %v", err)
+	}
+	prevBytes, _ := io.ReadAll(prevResp.Body)
+	prevResp.Body.Close()
+	if prevResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for opaque preview, got %d", prevResp.StatusCode)
+	}
+	if ct := prevResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/jpeg") {
+		t.Fatalf("expected image/jpeg preview for opaque PNG, got %q", ct)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(prevBytes))
+	if err != nil || format != "jpeg" || cfg.Width != 600 || cfg.Height != 375 {
+		t.Fatalf("expected 600x375 jpeg preview, got %dx%d %q (err=%v)", cfg.Width, cfg.Height, format, err)
+	}
+	if len(prevBytes) >= len(opaquePNG) {
+		t.Fatalf("expected preview (%d bytes) smaller than original (%d bytes)", len(prevBytes), len(opaquePNG))
+	}
+
+	// Direct access to preview_* filename is blocked; unknown variant is rejected with 400
+	directResp, _ := http.Get(ts.URL + "/uploads/" + opaquePreviewName)
+	directResp.Body.Close()
+	if directResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for direct /uploads/preview_* request, got %d", directResp.StatusCode)
+	}
+	badVarResp, _ := http.Get(ts.URL + "/" + opaquePhoto.Src + "?variant=huge")
+	badVarResp.Body.Close()
+	if badVarResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown variant, got %d", badVarResp.StatusCode)
+	}
+
+	// Local preview wipe re-hydrates from DB back to disk
+	previewLocalPath := filepath.Join(uploadsDir, opaquePreviewName)
+	if err := os.Remove(previewLocalPath); err != nil {
+		t.Fatalf("remove local preview: %v", err)
+	}
+	hydratedResp, err := http.Get(ts.URL + "/" + opaquePhoto.Src + "?variant=preview")
+	if err != nil {
+		t.Fatalf("fetch hydrated preview: %v", err)
+	}
+	hydratedBytes, _ := io.ReadAll(hydratedResp.Body)
+	hydratedResp.Body.Close()
+	if hydratedResp.StatusCode != http.StatusOK || !bytes.Equal(hydratedBytes, prevBytes) {
+		t.Fatalf("expected hydrated preview bytes to match (status=%d)", hydratedResp.StatusCode)
+	}
+	if _, err := os.Stat(previewLocalPath); err != nil {
+		t.Fatalf("expected local preview re-hydrated on disk: %v", err)
+	}
+
+	// Deleting photo removes BOTH original and preview from disk and DB
+	delResp, _ := doJSON(t, client, http.MethodDelete, ts.URL+"/api/admin/photos/"+opaquePhoto.ID, nil, ts.URL)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete opaque photo failed: %d", delResp.StatusCode)
+	}
+	if _, err := os.Stat(previewLocalPath); !os.IsNotExist(err) {
+		t.Fatalf("expected local preview file deleted with photo")
+	}
+	if _, err := st.GetMediaAsset(opaquePreviewName); err == nil {
+		t.Fatalf("expected DB preview asset deleted with photo")
+	}
+	gonePrev, _ := http.Get(ts.URL + "/" + opaquePhoto.Src + "?variant=preview")
+	gonePrev.Body.Close()
+	if gonePrev.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for deleted photo preview, got %d", gonePrev.StatusCode)
+	}
+
+	// 2. Transparent PNG (1000x800) preserves alpha channel as 600x480 image/png
+	transPNG := makeTestTransparentPNG(t, 1000, 800)
+	transPhoto := uploadPhoto("Brand+Badge", "image/png", transPNG)
+	transResp, err := http.Get(ts.URL + "/" + transPhoto.Src + "?variant=preview")
+	if err != nil {
+		t.Fatalf("fetch transparent preview: %v", err)
+	}
+	transBytes, _ := io.ReadAll(transResp.Body)
+	transResp.Body.Close()
+	if transResp.StatusCode != http.StatusOK || !strings.HasPrefix(transResp.Header.Get("Content-Type"), "image/png") {
+		t.Fatalf("expected 200 image/png for transparent preview, got %d %q", transResp.StatusCode, transResp.Header.Get("Content-Type"))
+	}
+	decodedTrans, _, err := image.Decode(bytes.NewReader(transBytes))
+	if err != nil {
+		t.Fatalf("decode transparent preview: %v", err)
+	}
+	if b := decodedTrans.Bounds(); b.Dx() != 600 || b.Dy() != 480 {
+		t.Fatalf("expected 600x480 transparent preview, got %dx%d", b.Dx(), b.Dy())
+	}
+	if _, _, _, a := decodedTrans.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("expected transparent corner pixel alpha=0, got %d", a)
+	}
+
+	// 3. EXIF Orientation=6 (raw 1200x800) produces upright portrait 400x600 preview
+	exifJPEG := makeTestExifRotatedJPEG(t, 1200, 800, 6)
+	exifPhoto := uploadPhoto("Portrait+Boat", "image/jpeg", exifJPEG)
+	exifResp, err := http.Get(ts.URL + "/" + exifPhoto.Src + "?variant=preview")
+	if err != nil {
+		t.Fatalf("fetch exif preview: %v", err)
+	}
+	exifBytes, _ := io.ReadAll(exifResp.Body)
+	exifResp.Body.Close()
+	exifCfg, _, err := image.DecodeConfig(bytes.NewReader(exifBytes))
+	if err != nil || exifCfg.Width != 400 || exifCfg.Height != 600 {
+		t.Fatalf("expected EXIF-rotated upright portrait 400x600 preview, got %dx%d (err=%v)", exifCfg.Width, exifCfg.Height, err)
+	}
+
+	// 4. Legacy DB original without a stored preview_* lazily generates, persists, and serves preview
+	legacyName := "legacy-db-photo.png"
+	if err := st.SaveMediaAsset(model.MediaAsset{
+		Filename:    legacyName,
+		ContentType: "image/png",
+		Data:        opaquePNG,
+	}); err != nil {
+		t.Fatalf("seed legacy DB media: %v", err)
+	}
+	legacyPrevResp, err := http.Get(ts.URL + "/uploads/" + legacyName + "?variant=preview")
+	if err != nil {
+		t.Fatalf("fetch legacy preview: %v", err)
+	}
+	legacyPrevBytes, _ := io.ReadAll(legacyPrevResp.Body)
+	legacyPrevResp.Body.Close()
+	if legacyPrevResp.StatusCode != http.StatusOK || !strings.HasPrefix(legacyPrevResp.Header.Get("Content-Type"), "image/jpeg") {
+		t.Fatalf("expected lazy 200 image/jpeg preview for legacy upload, got %d %q", legacyPrevResp.StatusCode, legacyPrevResp.Header.Get("Content-Type"))
+	}
+	legCfg, _, err := image.DecodeConfig(bytes.NewReader(legacyPrevBytes))
+	if err != nil || legCfg.Width != 600 || legCfg.Height != 375 {
+		t.Fatalf("expected 600x375 lazy preview, got %dx%d (err=%v)", legCfg.Width, legCfg.Height, err)
+	}
+	legacyPreviewName, err := model.PreviewMediaFilename(legacyName)
+	if err != nil {
+		t.Fatalf("legacy preview filename: %v", err)
+	}
+	if _, err := st.GetMediaAsset(legacyPreviewName); err != nil {
+		t.Fatalf("expected lazy preview backfilled into DB: %v", err)
 	}
 }

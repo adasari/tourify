@@ -19,6 +19,7 @@ import {
   MAX_ITINERARY_DAYS,
   MAX_PRICING_TIERS,
   MAX_STOPS_PER_DAY,
+  mediaPreviewSrc,
   NEW_PHOTO_LABEL,
   NO_PHOTO_LABEL,
   normalizePhotoCategory,
@@ -227,6 +228,10 @@ function emptyPhotoForm() {
 function assetUrl(src) {
   if (!src) return "";
   return src.startsWith("/") || /^https?:\/\//i.test(src) ? src : `/${src}`;
+}
+
+function previewAssetUrl(src) {
+  return mediaPreviewSrc(assetUrl(src));
 }
 
 function withCustomTime(value) {
@@ -624,6 +629,7 @@ createApp({
 
   methods: {
     assetUrl,
+    previewAssetUrl,
     panelOptionsForType,
     formatPersonsLabel,
 

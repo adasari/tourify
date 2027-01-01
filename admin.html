@@ -25,7 +25,7 @@
       <section class="login-card" aria-labelledby="login-title">
         <div class="login-brand">
           <span class="login-mark">
-            <img v-if="brandLogoUrl" :src="assetUrl(brandLogoUrl)" alt="">
+            <img v-if="brandLogoUrl" :src="previewAssetUrl(brandLogoUrl)" alt="">
             <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + brandLogoIcon"></use></svg>
           </span>
           <div>
@@ -59,7 +59,7 @@
         <div class="site-header wrap admin-header">
           <a class="brand" href="/admin" aria-label="Admin dashboard home">
             <span class="brand-mark">
-              <img v-if="brandLogoUrl" :src="assetUrl(brandLogoUrl)" alt="">
+              <img v-if="brandLogoUrl" :src="previewAssetUrl(brandLogoUrl)" alt="">
               <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + brandLogoIcon"></use></svg>
             </span>
             <span>
@@ -437,7 +437,7 @@
           <div class="packages-admin-grid" id="packages-admin-grid">
             <article v-for="(pkg, idx) in packages" :key="pkg.id" :class="['pkg-admin-card', { 'is-inactive': pkg.active === false }]">
               <div class="pkg-admin-media">
-                <img v-if="coverSrc(pkg)" :src="coverSrc(pkg)" :alt="coverAlt(pkg)" loading="lazy">
+                <img v-if="coverSrc(pkg)" :src="previewAssetUrl(coverSrc(pkg))" :alt="coverAlt(pkg)" loading="lazy">
                 <div class="pkg-badges">
                   <span class="pkg-badge">{{ pkg.duration }}</span>
                   <span :class="['pkg-badge', { 'is-paused': pkg.active === false }]">{{ pkg.active === false ? 'Hidden' : 'Active' }}</span>
@@ -640,7 +640,7 @@
                   :aria-label="'Edit photo ' + photo.alt"
                   @click="openPhotoModal(photo)"
                 >
-                  <img :src="assetUrl(photo.src)" :alt="photo.alt" loading="lazy">
+                  <img :src="previewAssetUrl(photo.src)" :alt="photo.alt" loading="lazy">
                 </button>
                 <label class="photo-select-check" :title="selectedPhotoIdSet.has(photo.id) ? 'Deselect photo' : 'Select photo'" @click.stop>
                   <input
@@ -894,7 +894,7 @@
               <p class="panel-subtitle">Controls your business name, logo mark, hero headline, and location details.</p>
               <div class="logo-picker-row">
                 <span class="logo-preview-circle">
-                  <img v-if="settings.business.logoUrl" :src="assetUrl(settings.business.logoUrl)" alt="Brand logo preview">
+                  <img v-if="settings.business.logoUrl" :src="previewAssetUrl(settings.business.logoUrl)" alt="Brand logo preview">
                   <svg v-else aria-hidden="true"><use :href="'/assets/shared/icons.svg#' + (settings.business.logoIcon || 'boat')"></use></svg>
                 </span>
                 <div class="logo-picker-actions">
@@ -1526,7 +1526,7 @@
               :aria-label="photo.alt"
               @click="selectPackagePhoto(photo.id)"
             >
-              <img :src="assetUrl(photo.src)" :alt="photo.alt">
+              <img :src="previewAssetUrl(photo.src)" :alt="photo.alt" loading="lazy">
             </button>
           </div>
           <div class="pkg-url-field">

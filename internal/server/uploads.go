@@ -3,10 +3,15 @@ package server
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,7 +19,16 @@ import (
 	"sync"
 	"time"
 
+	xdraw "golang.org/x/image/draw"
+	_ "golang.org/x/image/webp"
+
 	"boat-tourism/internal/model"
+)
+
+const (
+	previewMaxDimension    = 600
+	previewJPEGQuality     = 80
+	previewMaxDecodePixels = 40_000_000
 )
 
 func detectImageExt(data []byte) (ext string, contentType string) {
@@ -136,6 +150,236 @@ func removeUploadedFile(src, uploadsDir string) {
 		return
 	}
 	_ = os.Remove(filepath.Join(uploadsDir, name))
+	if previewName, err := model.PreviewMediaFilename(name); err == nil {
+		_ = os.Remove(filepath.Join(uploadsDir, previewName))
+	}
+}
+
+func detectLocalImageContentType(path string) string {
+	f, err := os.Open(path)
+	if err == nil {
+		var hdr [12]byte
+		n, _ := io.ReadFull(f, hdr[:])
+		_ = f.Close()
+		if _, ct := detectImageExt(hdr[:n]); ct != "" {
+			return ct
+		}
+	}
+	return contentTypeForExt(filepath.Ext(path))
+}
+
+func buildPreviewAsset(original model.MediaAsset) (model.MediaAsset, bool) {
+	previewName, err := model.PreviewMediaFilename(original.Filename)
+	if err != nil || len(original.Data) == 0 {
+		return model.MediaAsset{}, false
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(original.Data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return model.MediaAsset{}, false
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > previewMaxDecodePixels {
+		return model.MediaAsset{}, false
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(original.Data))
+	if err != nil {
+		return model.MediaAsset{}, false
+	}
+
+	orientation := 1
+	if format == "jpeg" {
+		orientation = readJPEGExifOrientation(original.Data)
+		if orientation > 1 {
+			img = applyEXIFOrientation(img, orientation)
+		}
+	}
+
+	bounds := img.Bounds()
+	srcW, srcH := bounds.Dx(), bounds.Dy()
+	if srcW <= 0 || srcH <= 0 {
+		return model.MediaAsset{}, false
+	}
+
+	resized := false
+	dstW, dstH := srcW, srcH
+	if srcW > previewMaxDimension || srcH > previewMaxDimension {
+		resized = true
+		if srcW >= srcH {
+			dstW = previewMaxDimension
+			dstH = max(1, int(math.Round(float64(srcH)*float64(previewMaxDimension)/float64(srcW))))
+		} else {
+			dstH = previewMaxDimension
+			dstW = max(1, int(math.Round(float64(srcW)*float64(previewMaxDimension)/float64(srcH))))
+		}
+	}
+
+	var target image.Image = img
+	if resized {
+		dst := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
+		xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, xdraw.Over, nil)
+		target = dst
+	}
+
+	var buf bytes.Buffer
+	var ct string
+	if isImageOpaque(target) {
+		if err := jpeg.Encode(&buf, target, &jpeg.Options{Quality: previewJPEGQuality}); err != nil {
+			return model.MediaAsset{}, false
+		}
+		ct = "image/jpeg"
+	} else {
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := enc.Encode(&buf, target); err != nil {
+			return model.MediaAsset{}, false
+		}
+		ct = "image/png"
+	}
+
+	outData := buf.Bytes()
+	outCT := ct
+	// Avoid bloating already-small images that needed neither downscaling nor EXIF rotation.
+	if !resized && orientation <= 1 && len(outData) >= len(original.Data) {
+		outData = original.Data
+		outCT = original.ContentType
+		if outCT == "" {
+			_, outCT = detectImageExt(original.Data)
+		}
+	}
+	if outCT == "" {
+		outCT = model.ContentTypeForMediaFilename(original.Filename)
+	}
+	createdAt := original.CreatedAt
+	if createdAt == "" {
+		createdAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	return model.MediaAsset{
+		Filename:    previewName,
+		ContentType: outCT,
+		Data:        outData,
+		SizeBytes:   int64(len(outData)),
+		CreatedAt:   createdAt,
+	}, true
+}
+
+func isImageOpaque(img image.Image) bool {
+	if op, ok := img.(interface{ Opaque() bool }); ok {
+		return op.Opaque()
+	}
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0xffff {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// readJPEGExifOrientation scans APP1 EXIF headers for TIFF tag 0x0112 (Orientation).
+// Returns 1 when absent or malformed.
+func readJPEGExifOrientation(data []byte) int {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return 1
+	}
+	pos := 2
+	for pos+4 <= len(data) {
+		if data[pos] != 0xff {
+			return 1
+		}
+		for pos < len(data) && data[pos] == 0xff {
+			pos++
+		}
+		if pos >= len(data) {
+			return 1
+		}
+		marker := data[pos]
+		pos++
+		// SOS (0xDA) or EOI (0xD9): metadata segments have ended.
+		if marker == 0xda || marker == 0xd9 {
+			return 1
+		}
+		if pos+2 > len(data) {
+			return 1
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(data) {
+			return 1
+		}
+		segData := data[pos+2 : pos+segLen]
+		pos += segLen
+		if marker != 0xe1 || len(segData) < 14 || !bytes.Equal(segData[:6], []byte("Exif\x00\x00")) {
+			continue
+		}
+		tiff := segData[6:]
+		var bo binary.ByteOrder
+		switch string(tiff[:2]) {
+		case "II":
+			bo = binary.LittleEndian
+		case "MM":
+			bo = binary.BigEndian
+		default:
+			return 1
+		}
+		if bo.Uint16(tiff[2:4]) != 42 {
+			return 1
+		}
+		ifdOffset := int(bo.Uint32(tiff[4:8]))
+		if ifdOffset < 8 || ifdOffset+2 > len(tiff) {
+			return 1
+		}
+		entries := int(bo.Uint16(tiff[ifdOffset : ifdOffset+2]))
+		entryPos := ifdOffset + 2
+		for i := 0; i < entries && entryPos+12 <= len(tiff); i++ {
+			tag := bo.Uint16(tiff[entryPos : entryPos+2])
+			if tag == 0x0112 {
+				val := int(bo.Uint16(tiff[entryPos+8 : entryPos+10]))
+				if val >= 1 && val <= 8 {
+					return val
+				}
+				return 1
+			}
+			entryPos += 12
+		}
+		return 1
+	}
+	return 1
+}
+
+func applyEXIFOrientation(src image.Image, orientation int) image.Image {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	var dst *image.NRGBA
+	switch orientation {
+	case 2, 3, 4:
+		dst = image.NewNRGBA(image.Rect(0, 0, w, h))
+	case 5, 6, 7, 8:
+		dst = image.NewNRGBA(image.Rect(0, 0, h, w))
+	default:
+		return src
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := src.At(b.Min.X+x, b.Min.Y+y)
+			switch orientation {
+			case 2: // flip horizontal
+				dst.Set(w-1-x, y, c)
+			case 3: // rotate 180
+				dst.Set(w-1-x, h-1-y, c)
+			case 4: // flip vertical
+				dst.Set(x, h-1-y, c)
+			case 5: // transpose
+				dst.Set(y, x, c)
+			case 6: // rotate 90 CW
+				dst.Set(h-1-y, x, c)
+			case 7: // transverse
+				dst.Set(h-1-y, w-1-x, c)
+			case 8: // rotate 270 CW (90 CCW)
+				dst.Set(y, w-1-x, c)
+			}
+		}
+	}
+	return dst
 }
 
 type hydrateCall struct {

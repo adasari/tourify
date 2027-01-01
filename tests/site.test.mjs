@@ -18,6 +18,7 @@ import {
   formatPersonsLabel,
   formatPackageType,
   formatPackageOptionLabel,
+  mediaPreviewSrc,
   truncateLabel,
   DEFAULT_SITE_LABELS,
   VALID_SECTION_TYPES,
@@ -772,6 +773,18 @@ test("admin photo helpers collect deduplicated labels, resolve + Create new labe
   assert.equal(pgEmpty.start, 0);
   assert.equal(pgEmpty.end, 0);
   assert.deepEqual(pgEmpty.items, []);
+});
+
+test("mediaPreviewSrc appends ?variant=preview only to uploaded media paths", () => {
+  assert.equal(mediaPreviewSrc("uploads/photo-123.jpg"), "uploads/photo-123.jpg?variant=preview");
+  assert.equal(mediaPreviewSrc("/uploads/logo-abc.png"), "/uploads/logo-abc.png?variant=preview");
+  assert.equal(mediaPreviewSrc("uploads/photo-123.jpg?variant=preview"), "uploads/photo-123.jpg?variant=preview");
+  assert.equal(mediaPreviewSrc("assets/home/images/boat.jpg"), "assets/home/images/boat.jpg");
+  assert.equal(mediaPreviewSrc("/assets/home/images/boat.jpg"), "/assets/home/images/boat.jpg");
+  assert.equal(mediaPreviewSrc("https://cdn.example.com/uploads/pic.jpg"), "https://cdn.example.com/uploads/pic.jpg");
+  assert.equal(mediaPreviewSrc("data:image/png;base64,AAAA"), "data:image/png;base64,AAAA");
+  assert.equal(mediaPreviewSrc(""), "");
+  assert.equal(mediaPreviewSrc(null), "");
 });
 
 

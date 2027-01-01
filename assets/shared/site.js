@@ -1,6 +1,7 @@
 import { computed, createApp, onMounted, ref } from "../vendor/vue.esm-browser.prod.js";
 import {
   applySiteTheme,
+  mediaPreviewSrc,
   publishedConfig,
   resolveLogoIcon,
   resolveSiteFeatures,
@@ -23,7 +24,7 @@ const PublicSiteApp = {
     const labels = computed(() => resolveSiteLabels(config.value?.labels));
     const features = computed(() => resolveSiteFeatures(config.value?.features));
     const logoIcon = computed(() => resolveLogoIcon(business.value));
-    const logoUrl = computed(() => String(business.value.logoUrl || "").trim());
+    const logoUrl = computed(() => mediaPreviewSrc(String(business.value.logoUrl || "").trim()));
 
     const activeSections = computed(() => {
       if (!config.value) return [];

@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "../../vendor/vue.esm-
 import {
   collectPhotoLabelOptions,
   filterPhotosByLabels,
+  mediaPreviewSrc,
   NO_PHOTO_LABEL
 } from "../../shared/shared.js";
 import { FilterPopover } from "./FilterPopover.js";
@@ -44,7 +45,7 @@ export const GalleryPanel = {
           const photo = ordered[i % ordered.length];
           items.push({
             key: `${rowIdx}-${i}-${photo.id || photo.src}`,
-            src: photo.src,
+            src: mediaPreviewSrc(photo.src),
             alt: i < ordered.length ? photo.alt : ""
           });
         }

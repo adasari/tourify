@@ -964,6 +964,8 @@ func ValidatePhoto(p *Photo) error {
 	return requireText(p.Alt, "Photo description", 300, false)
 }
 
+const MediaPreviewPrefix = "preview_"
+
 func ValidateMediaFilename(name string) (string, error) {
 	cleaned := strings.TrimSpace(name)
 	if cleaned == "" || strings.HasPrefix(cleaned, ".") || strings.Contains(cleaned, "..") || strings.ContainsAny(cleaned, `/\`) {
@@ -973,6 +975,21 @@ func ValidateMediaFilename(name string) (string, error) {
 		return "", errors.New("Invalid media filename.")
 	}
 	return cleaned, nil
+}
+
+func IsPreviewMediaFilename(name string) bool {
+	return strings.HasPrefix(strings.TrimSpace(name), MediaPreviewPrefix)
+}
+
+func PreviewMediaFilename(name string) (string, error) {
+	cleaned, err := ValidateMediaFilename(name)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(cleaned, MediaPreviewPrefix) {
+		return "", errors.New("Media filename is already a preview.")
+	}
+	return ValidateMediaFilename(MediaPreviewPrefix + cleaned)
 }
 
 func ContentTypeForMediaFilename(name string) string {
