@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -1630,5 +1631,195 @@ func TestServerSoftDeleteBookingAndPackagePreservesDBRows(t *testing.T) {
 	}
 	if pName != "Soft Delete River Special" || pActive != 0 || pDelAt == "" || pDelBy != "owner" {
 		t.Fatalf("unexpected package row in SQLite: name=%q active=%d deleted_at=%q deleted_by=%q", pName, pActive, pDelAt, pDelBy)
+	}
+}
+
+func TestUploadLocalCacheAndDBFallbackHydration(t *testing.T) {
+	dir := t.TempDir()
+	staticRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs static root: %v", err)
+	}
+	uploadsDir := filepath.Join(dir, "uploads")
+	st, err := sqlite.New(
+		sqlite.WithDBPath(filepath.Join(dir, "media.db")),
+		sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")),
+	)
+	if err != nil {
+		t.Fatalf("open sqlite store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+		t.Fatalf("ensure admin: %v", err)
+	}
+	srv, err := New(Config{
+		Store:      st,
+		Auth:       authSvc,
+		RootDir:    staticRoot,
+		UploadsDir: uploadsDir,
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	resp, _ := doJSON(t, client, http.MethodPost, ts.URL+"/api/admin/login", map[string]string{
+		"username": "admin", "password": "AdminSecret123!",
+	}, ts.URL)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d", resp.StatusCode)
+	}
+
+	// 1. Upload photo -> saved on both local disk and DB
+	upReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?alt=Cold+Cache+Test&folder=gallery&enabled=true", bytes.NewReader(tinyPNG))
+	upReq.Header.Set("Origin", ts.URL)
+	upReq.Header.Set("Content-Type", "image/png")
+	upResp, err := client.Do(upReq)
+	if err != nil {
+		t.Fatalf("upload photo: %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	upResp.Body.Close()
+	if upResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for photo upload, got %d: %s", upResp.StatusCode, string(upBody))
+	}
+	var photo model.Photo
+	if err := json.Unmarshal(upBody, &photo); err != nil {
+		t.Fatalf("decode uploaded photo: %v", err)
+	}
+	filename := strings.TrimPrefix(photo.Src, "uploads/")
+	localPath := filepath.Join(uploadsDir, filename)
+	if _, err := os.Stat(localPath); err != nil {
+		t.Fatalf("expected uploaded photo cached locally at %s: %v", localPath, err)
+	}
+	if _, err := st.GetMediaAsset(filename); err != nil {
+		t.Fatalf("expected uploaded photo persisted in DB: %v", err)
+	}
+
+	// 2. Simulate ephemeral disk wipe (e.g., Render redeploy) by deleting local file
+	if err := os.Remove(localPath); err != nil {
+		t.Fatalf("remove local upload: %v", err)
+	}
+
+	// 3. Concurrent requests on cold cache fetch from DB, serve exact bytes, and re-hydrate local disk
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := http.Get(ts.URL + "/" + photo.Src)
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer r.Body.Close()
+			got, _ := io.ReadAll(r.Body)
+			if r.StatusCode != http.StatusOK {
+				errs <- fmt.Errorf("expected 200 on DB fallback serve, got %d", r.StatusCode)
+				return
+			}
+			if !bytes.Equal(got, tinyPNG) {
+				errs <- fmt.Errorf("served bytes mismatch: got %d bytes want %d", len(got), len(tinyPNG))
+				return
+			}
+			if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/png") {
+				errs <- fmt.Errorf("unexpected Content-Type %q", ct)
+				return
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	rehydrated, err := os.ReadFile(localPath)
+	if err != nil || !bytes.Equal(rehydrated, tinyPNG) {
+		t.Fatalf("expected local file re-hydrated on disk after DB fallback, err=%v", err)
+	}
+
+	// 4. Logo upload also survives local disk wipe via DB fallback
+	logoReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/logo", bytes.NewReader(tinyPNG))
+	logoReq.Header.Set("Origin", ts.URL)
+	logoReq.Header.Set("Content-Type", "image/png")
+	logoResp, err := client.Do(logoReq)
+	if err != nil {
+		t.Fatalf("logo upload: %v", err)
+	}
+	var logoOut struct {
+		LogoURL string `json:"logoUrl"`
+	}
+	_ = json.NewDecoder(logoResp.Body).Decode(&logoOut)
+	logoResp.Body.Close()
+	logoLocal := filepath.Join(uploadsDir, strings.TrimPrefix(logoOut.LogoURL, "uploads/"))
+	_ = os.Remove(logoLocal)
+	logoFetch, err := http.Get(ts.URL + "/" + logoOut.LogoURL)
+	if err != nil {
+		t.Fatalf("fetch wiped logo: %v", err)
+	}
+	logoBytes, _ := io.ReadAll(logoFetch.Body)
+	logoFetch.Body.Close()
+	if logoFetch.StatusCode != http.StatusOK || !bytes.Equal(logoBytes, tinyPNG) {
+		t.Fatalf("expected 200 and matching bytes for DB-hydrated logo, got %d", logoFetch.StatusCode)
+	}
+	if _, err := os.Stat(logoLocal); err != nil {
+		t.Fatalf("expected logo re-hydrated to local disk: %v", err)
+	}
+
+	// 5. Deleting photo via API removes BOTH local disk file and DB media blob
+	delResp, delBody := doJSON(t, client, http.MethodDelete, ts.URL+"/api/admin/photos/"+photo.ID, nil, ts.URL)
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete photo failed: %d %s", delResp.StatusCode, string(delBody))
+	}
+	if _, err := os.Stat(localPath); !os.IsNotExist(err) {
+		t.Fatalf("expected local photo file removed after delete")
+	}
+	if _, err := st.GetMediaAsset(filename); err == nil {
+		t.Fatalf("expected DB media asset removed after photo delete")
+	}
+	goneResp, _ := http.Get(ts.URL + "/" + photo.Src)
+	goneResp.Body.Close()
+	if goneResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for deleted photo, got %d", goneResp.StatusCode)
+	}
+
+	// 6. Failed AddPhoto metadata rolls back BOTH local file and DB media blob
+	beforeFiles, _ := os.ReadDir(uploadsDir)
+	badFolderReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/admin/photos/upload?alt=Bad+Folder&folder=invalid", bytes.NewReader(tinyPNG))
+	badFolderReq.Header.Set("Origin", ts.URL)
+	badFolderReq.Header.Set("Content-Type", "image/png")
+	badFolderResp, err := client.Do(badFolderReq)
+	if err != nil {
+		t.Fatalf("bad folder upload: %v", err)
+	}
+	badFolderResp.Body.Close()
+	if badFolderResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid folder, got %d", badFolderResp.StatusCode)
+	}
+	afterFiles, _ := os.ReadDir(uploadsDir)
+	if len(afterFiles) != len(beforeFiles) {
+		t.Fatalf("expected failed upload to roll back local file (before=%d after=%d)", len(beforeFiles), len(afterFiles))
+	}
+
+	// 7. Legacy local-only upload file (not in DB) still serves directly from local fast path
+	legacyPath := filepath.Join(uploadsDir, "legacy-local.png")
+	if err := os.WriteFile(legacyPath, tinyPNG, 0o644); err != nil {
+		t.Fatalf("write legacy local upload: %v", err)
+	}
+	legacyResp, err := http.Get(ts.URL + "/uploads/legacy-local.png")
+	if err != nil {
+		t.Fatalf("fetch legacy local upload: %v", err)
+	}
+	legacyBytes, _ := io.ReadAll(legacyResp.Body)
+	legacyResp.Body.Close()
+	if legacyResp.StatusCode != http.StatusOK || !bytes.Equal(legacyBytes, tinyPNG) {
+		t.Fatalf("expected 200 for legacy local-only upload, got %d", legacyResp.StatusCode)
 	}
 }

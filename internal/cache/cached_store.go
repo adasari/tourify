@@ -30,6 +30,10 @@ type BackingStore interface {
 	ReorderPhotos(ids []string) ([]model.Photo, error)
 	DeletePhoto(id string) (*model.Photo, error)
 
+	SaveMediaAsset(asset model.MediaAsset) error
+	GetMediaAsset(filename string) (*model.MediaAsset, error)
+	DeleteMediaAsset(filename string) error
+
 	ListPackages(activeOnly bool) ([]model.Package, error)
 	UpsertPackage(id string, input model.Package) (*model.Package, error)
 	ReorderPackages(ids []string) ([]model.Package, error)
@@ -159,6 +163,20 @@ func (s *CachedStore) DeletePhoto(id string) (*model.Photo, error) {
 	}
 	s.cache.Delete(keyPhotosAll, keySitePublic)
 	return photo, nil
+}
+
+// Media assets bypass the in-memory JSON cache; local disk acts as the cache.
+
+func (s *CachedStore) SaveMediaAsset(asset model.MediaAsset) error {
+	return s.base.SaveMediaAsset(asset)
+}
+
+func (s *CachedStore) GetMediaAsset(filename string) (*model.MediaAsset, error) {
+	return s.base.GetMediaAsset(filename)
+}
+
+func (s *CachedStore) DeleteMediaAsset(filename string) error {
+	return s.base.DeleteMediaAsset(filename)
 }
 
 // Packages

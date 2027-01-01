@@ -1,11 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -37,6 +39,10 @@ type Store interface {
 	UpdatePhoto(id string, alt, folder, category *string, enabled *bool) (*model.Photo, error)
 	ReorderPhotos(ids []string) ([]model.Photo, error)
 	DeletePhoto(id string) (*model.Photo, error)
+
+	SaveMediaAsset(asset model.MediaAsset) error
+	GetMediaAsset(filename string) (*model.MediaAsset, error)
+	DeleteMediaAsset(filename string) error
 
 	ListPackages(activeOnly bool) ([]model.Package, error)
 	UpsertPackage(id string, input model.Package) (*model.Package, error)
@@ -74,6 +80,7 @@ type Server struct {
 	store             Store
 	auth              auth.AdminAuth
 	notifications     *notifications.Dispatcher
+	uploadHydrator    *uploadHydrator
 	loginLimiter      *auth.SlidingRateLimiter
 	bookingLimiter    *auth.SlidingRateLimiter
 	testNotifyLimiter *auth.SlidingRateLimiter
@@ -107,6 +114,7 @@ func New(cfg Config) (*Server, error) {
 		store:             cfg.Store,
 		auth:              authSvc,
 		notifications:     dispatcher,
+		uploadHydrator:    newUploadHydrator(),
 		loginLimiter:      auth.NewSlidingRateLimiter(10, 15*time.Minute),
 		bookingLimiter:    auth.NewSlidingRateLimiter(20, 15*time.Minute),
 		testNotifyLimiter: auth.NewSlidingRateLimiter(10, 15*time.Minute),
@@ -635,13 +643,25 @@ func (s *Server) handleUploadPhoto(w http.ResponseWriter, r *http.Request, _ *mo
 	category := strings.TrimSpace(q.Get("category"))
 	enabled := q.Get("enabled") != "0" && !strings.EqualFold(q.Get("enabled"), "false")
 
-	_, src, status, err := saveImageUpload(w, r, s.uploadsDir)
+	asset, src, status, err := parseImageUpload(w, r)
 	if err != nil {
 		writeError(w, status, err.Error())
 		return
 	}
+	if err := s.store.SaveMediaAsset(asset); err != nil {
+		if errors.Is(err, model.ErrStoreUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable. Please try again.")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Could not save uploaded image.")
+		return
+	}
+	if err := writeLocalUploadFile(s.uploadsDir, asset.Filename, asset.Data); err != nil {
+		log.Printf("WARN: could not cache uploaded photo %s locally (%v); image remains persisted in database", asset.Filename, err)
+	}
 	photo, err := s.store.AddPhoto(src, alt, folder, category, enabled)
 	if err != nil {
+		_ = s.store.DeleteMediaAsset(asset.Filename)
 		removeUploadedFile(src, s.uploadsDir)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -699,6 +719,11 @@ func (s *Server) handleDeletePhoto(w http.ResponseWriter, r *http.Request, _ *mo
 		return
 	}
 	removeUploadedFile(removed.Src, s.uploadsDir)
+	if name, ok := uploadFilenameFromSrc(removed.Src); ok {
+		if err := s.store.DeleteMediaAsset(name); err != nil {
+			log.Printf("WARN: could not remove media asset %s from database: %v", name, err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -796,10 +821,21 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request, _ 
 }
 
 func (s *Server) handleUploadLogo(w http.ResponseWriter, r *http.Request, _ *model.AdminUser, _ string) {
-	_, src, status, err := saveImageUpload(w, r, s.uploadsDir)
+	asset, src, status, err := parseImageUpload(w, r)
 	if err != nil {
 		writeError(w, status, err.Error())
 		return
+	}
+	if err := s.store.SaveMediaAsset(asset); err != nil {
+		if errors.Is(err, model.ErrStoreUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable. Please try again.")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Could not save uploaded logo.")
+		return
+	}
+	if err := writeLocalUploadFile(s.uploadsDir, asset.Filename, asset.Data); err != nil {
+		log.Printf("WARN: could not cache uploaded logo %s locally (%v); logo remains persisted in database", asset.Filename, err)
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"logoUrl": src})
 }
@@ -979,14 +1015,72 @@ func (s *Server) handleServeAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServeUpload(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("filename")
-	if !safeUploadFilename.MatchString(name) {
+	name, err := model.ValidateMediaFilename(r.PathValue("filename"))
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	target := filepath.Join(s.uploadsDir, name)
+	// Fast path: serve from local disk cache without hitting the database.
+	if localPath, ok := resolveLocalUploadPath(s.uploadsDir, name); ok {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if ct := contentTypeForExt(filepath.Ext(localPath)); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		http.ServeFile(w, r, localPath)
+		return
+	}
+
+	// Cache miss (e.g., after Render redeploy or on a fresh instance): fetch from
+	// database once and re-hydrate local disk for subsequent requests.
+	asset, err := s.uploadHydrator.do(name, func() (*model.MediaAsset, error) {
+		if localPath, ok := resolveLocalUploadPath(s.uploadsDir, name); ok {
+			data, readErr := os.ReadFile(localPath)
+			if readErr == nil && len(data) > 0 {
+				return &model.MediaAsset{
+					Filename:    name,
+					ContentType: model.ContentTypeForMediaFilename(name),
+					Data:        data,
+					SizeBytes:   int64(len(data)),
+				}, nil
+			}
+		}
+		fetched, dbErr := s.store.GetMediaAsset(name)
+		if dbErr != nil {
+			return nil, dbErr
+		}
+		if cacheErr := writeLocalUploadFile(s.uploadsDir, name, fetched.Data); cacheErr != nil {
+			log.Printf("WARN: could not hydrate media asset %s to local disk (%v); serving directly from database", name, cacheErr)
+		}
+		return fetched, nil
+	})
+	if errors.Is(err, model.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, model.ErrStoreUnavailable) {
+		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Could not load image.", http.StatusInternalServerError)
+		return
+	}
+
+	ct := asset.ContentType
+	if ct == "" {
+		ct = contentTypeForExt(filepath.Ext(name))
+	}
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	s.serveVerifiedFile(w, r, target, s.uploadsDir)
+	var modTime time.Time
+	if asset.CreatedAt != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, asset.CreatedAt); parseErr == nil {
+			modTime = parsed
+		}
+	}
+	http.ServeContent(w, r, name, modTime, bytes.NewReader(asset.Data))
 }
 
 func (s *Server) serveVerifiedFile(w http.ResponseWriter, r *http.Request, targetPath, allowedBase string) {

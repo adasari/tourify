@@ -68,6 +68,10 @@ type Store interface {
 	ReorderPhotos(ids []string) ([]model.Photo, error)
 	DeletePhoto(id string) (*model.Photo, error)
 
+	SaveMediaAsset(asset model.MediaAsset) error
+	GetMediaAsset(filename string) (*model.MediaAsset, error)
+	DeleteMediaAsset(filename string) error
+
 	ListPackages(activeOnly bool) ([]model.Package, error)
 	UpsertPackage(id string, input model.Package) (*model.Package, error)
 	ReorderPackages(ids []string) ([]model.Package, error)

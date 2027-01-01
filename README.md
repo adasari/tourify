@@ -229,7 +229,7 @@ npm run deploy
 ```
 
 - If you also configure a Render Deploy Hook URL in `RENDER_DEPLOY_HOOK_URL` (or a gitignored `.env.deploy` file), `./deploy.sh` triggers it right after pushing.
-- **Storage note:** Render's **Free** plan uses ephemeral disk storage (`DATA_DIR=./data`), so changes saved in `/admin` reset on redeploy or sleep/restart. To persist SQLite and uploaded photos across deploys, switch `render.yaml` to `plan: starter`, set `DATA_DIR=/var/data`, and attach the 1 GB `disk` commented at the bottom of `render.yaml`.
+- **Storage note:** With Turso (default) or Firestore, all bookings, settings, packages, and **uploaded photos/logos** (`media_assets` table) persist remotely across Render Free redeploys and sleep/restarts. `$DATA_DIR/uploads/` acts as a local disk cache that automatically re-hydrates from the database whenever a file is missing on disk. Only local `STORE_DRIVER=sqlite` requires a paid Render persistent disk (`plan: starter`, `DATA_DIR=/var/data`).
 
 ### Service configuration & backend cache
 
@@ -330,7 +330,7 @@ For security, **plaintext auth tokens are rejected** in both `service-config.jso
    ```
 3. **Option B — Configure URL + encrypted token in `service-config.json`:**
    Set `"driver": "turso"` and populate `storage.turso.databaseUrl` + `storage.turso.authTokenEncrypted` (`enc:v1:...`), and supply only `SECRET_ENCRYPTION_KEY` via environment variable at runtime.
-4. **Uploaded images note:** Turso/Firestore store all structured records remotely, while binary files uploaded via `/admin` are stored under `$DATA_DIR/uploads`.
+4. **Uploaded images (local cache + DB persistence):** Photos and logos uploaded via `/admin` are saved to both the database (`media_assets` table in SQLite/Turso, or `media_assets` / `media_asset_chunks` in Firestore) and `$DATA_DIR/uploads/`. Requests to `/uploads/<file>` serve directly from local disk when present; if a file is missing locally (e.g., after a Render redeploy or on a fresh machine), the server fetches it from the database once and re-hydrates `$DATA_DIR/uploads/` automatically.
 
 #### 2. Switching to local SQLite
 ```sh

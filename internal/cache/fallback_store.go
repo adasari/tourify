@@ -422,6 +422,27 @@ func (s *FallbackStore) DeletePhoto(id string) (*model.Photo, error) {
 	return s.next.DeletePhoto(id)
 }
 
+func (s *FallbackStore) SaveMediaAsset(asset model.MediaAsset) error {
+	if s.next == nil {
+		return model.ErrStoreUnavailable
+	}
+	return s.next.SaveMediaAsset(asset)
+}
+
+func (s *FallbackStore) GetMediaAsset(filename string) (*model.MediaAsset, error) {
+	if s.next == nil {
+		return nil, model.ErrStoreUnavailable
+	}
+	return s.next.GetMediaAsset(filename)
+}
+
+func (s *FallbackStore) DeleteMediaAsset(filename string) error {
+	if s.next == nil {
+		return model.ErrStoreUnavailable
+	}
+	return s.next.DeleteMediaAsset(filename)
+}
+
 func (s *FallbackStore) UpsertPackage(id string, input model.Package) (*model.Package, error) {
 	if s.next == nil {
 		return nil, model.ErrStoreUnavailable

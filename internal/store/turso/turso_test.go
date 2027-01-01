@@ -1,9 +1,11 @@
 package turso
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -154,7 +156,8 @@ func startMockTursoServer(t *testing.T, expectedToken string) *httptest.Server {
 							case float64:
 								rowVals[i] = mockHranaValue{Type: "float", Value: tv}
 							case []byte:
-								rowVals[i] = mockHranaValue{Type: "text", Value: string(tv)}
+								b64 := base64.StdEncoding.WithPadding(base64.NoPadding).EncodeToString(tv)
+								rowVals[i] = mockHranaValue{Type: "blob", Base64: &b64}
 							case string:
 								rowVals[i] = mockHranaValue{Type: "text", Value: tv}
 							default:
@@ -363,5 +366,28 @@ func TestOpenRemoteTursoStoreEndToEnd(t *testing.T) {
 	stats, err := st.GetDashboardStats()
 	if err != nil || stats.TotalBookings != 0 {
 		t.Fatalf("GetDashboardStats after soft delete remote: stats=%+v err=%v", stats, err)
+	}
+
+	// Verify binary BLOB media asset round-trip over Hrana v2 HTTP pipeline
+	rawImage := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF, 0x7F, 0x80, 0x42}
+	if err := st.SaveMediaAsset(model.MediaAsset{
+		Filename:    "remote-photo-1.png",
+		ContentType: "image/png",
+		Data:        rawImage,
+	}); err != nil {
+		t.Fatalf("SaveMediaAsset remote: %v", err)
+	}
+	fetchedMedia, err := st.GetMediaAsset("remote-photo-1.png")
+	if err != nil {
+		t.Fatalf("GetMediaAsset remote: %v", err)
+	}
+	if fetchedMedia.ContentType != "image/png" || !bytes.Equal(fetchedMedia.Data, rawImage) {
+		t.Fatalf("remote BLOB round-trip mismatch: got ct=%q len=%d want len=%d", fetchedMedia.ContentType, len(fetchedMedia.Data), len(rawImage))
+	}
+	if err := st.DeleteMediaAsset("remote-photo-1.png"); err != nil {
+		t.Fatalf("DeleteMediaAsset remote: %v", err)
+	}
+	if _, err := st.GetMediaAsset("remote-photo-1.png"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after remote media delete, got %v", err)
 	}
 }

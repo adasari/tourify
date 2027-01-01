@@ -16,6 +16,7 @@ type countingStore struct {
 	business     model.Business
 	labels       model.SiteLabels
 	photos       []model.Photo
+	media        map[string]model.MediaAsset
 	packages     []model.Package
 	testimonials []model.Testimonial
 	bookings     []model.Booking
@@ -113,6 +114,40 @@ func (s *countingStore) DeletePhoto(id string) (*model.Photo, error) {
 	s.inc("DeletePhoto")
 	cp := s.photos[0]
 	return &cp, nil
+}
+
+func (s *countingStore) SaveMediaAsset(asset model.MediaAsset) error {
+	s.inc("SaveMediaAsset")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.media == nil {
+		s.media = make(map[string]model.MediaAsset)
+	}
+	cp := asset
+	cp.Data = append([]byte(nil), asset.Data...)
+	s.media[asset.Filename] = cp
+	return nil
+}
+
+func (s *countingStore) GetMediaAsset(filename string) (*model.MediaAsset, error) {
+	s.inc("GetMediaAsset")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.media[filename]
+	if !ok {
+		return nil, model.ErrNotFound
+	}
+	cp := a
+	cp.Data = append([]byte(nil), a.Data...)
+	return &cp, nil
+}
+
+func (s *countingStore) DeleteMediaAsset(filename string) error {
+	s.inc("DeleteMediaAsset")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.media, filename)
+	return nil
 }
 
 func (s *countingStore) ListPackages(activeOnly bool) ([]model.Package, error) {

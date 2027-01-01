@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"bytes"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -1091,5 +1092,60 @@ func TestMigrateLegacyBookingsAndPackagesForSoftDelete(t *testing.T) {
 	}
 	if err := migrated.DB().QueryRow(`SELECT deleted_by FROM packages WHERE id = ?`, pkgs[len(pkgs)-1].ID).Scan(&pDelBy); err != nil || pDelBy != "migrator" {
 		t.Fatalf("expected migrated package soft-deleted by migrator, got %q err=%v", pDelBy, err)
+	}
+}
+
+func TestMediaAssetCRUDAndValidation(t *testing.T) {
+	st := openTestStore(t)
+
+	if _, err := st.GetMediaAsset("missing.png"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing asset, got %v", err)
+	}
+
+	payload := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03}
+	if err := st.SaveMediaAsset(model.MediaAsset{
+		Filename:    "photo-1.png",
+		ContentType: "image/png",
+		Data:        payload,
+	}); err != nil {
+		t.Fatalf("SaveMediaAsset: %v", err)
+	}
+
+	got, err := st.GetMediaAsset("photo-1.png")
+	if err != nil {
+		t.Fatalf("GetMediaAsset: %v", err)
+	}
+	if got.Filename != "photo-1.png" || got.ContentType != "image/png" || !bytes.Equal(got.Data, payload) || got.SizeBytes != int64(len(payload)) {
+		t.Fatalf("unexpected media asset: %+v", got)
+	}
+
+	// Upsert overwrites bytes cleanly
+	updatedPayload := append([]byte(nil), payload...)
+	updatedPayload = append(updatedPayload, 0x04, 0x05)
+	if err := st.SaveMediaAsset(model.MediaAsset{Filename: "photo-1.png", Data: updatedPayload}); err != nil {
+		t.Fatalf("SaveMediaAsset upsert: %v", err)
+	}
+	got, err = st.GetMediaAsset("photo-1.png")
+	if err != nil || !bytes.Equal(got.Data, updatedPayload) || got.ContentType != "image/png" {
+		t.Fatalf("unexpected upserted media asset: %+v err=%v", got, err)
+	}
+
+	// Reject traversal / invalid filenames and empty data
+	if err := st.SaveMediaAsset(model.MediaAsset{Filename: "../escape.png", Data: payload}); err == nil {
+		t.Fatalf("expected error for traversal filename")
+	}
+	if err := st.SaveMediaAsset(model.MediaAsset{Filename: "empty.png", Data: nil}); err == nil {
+		t.Fatalf("expected error for empty payload")
+	}
+
+	// Delete is idempotent
+	if err := st.DeleteMediaAsset("photo-1.png"); err != nil {
+		t.Fatalf("DeleteMediaAsset: %v", err)
+	}
+	if err := st.DeleteMediaAsset("photo-1.png"); err != nil {
+		t.Fatalf("DeleteMediaAsset second call should be idempotent: %v", err)
+	}
+	if _, err := st.GetMediaAsset("photo-1.png"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
 }

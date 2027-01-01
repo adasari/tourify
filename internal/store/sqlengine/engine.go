@@ -91,6 +91,13 @@ func (s *Engine) migrate() error {
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL
 )`,
+		`CREATE TABLE IF NOT EXISTS media_assets (
+	filename TEXT PRIMARY KEY,
+	content_type TEXT NOT NULL,
+	data BLOB NOT NULL,
+	size_bytes INTEGER NOT NULL,
+	created_at TEXT NOT NULL
+)`,
 		`CREATE TABLE IF NOT EXISTS testimonials (
 	id TEXT PRIMARY KEY,
 	quote TEXT NOT NULL,
@@ -1095,6 +1102,60 @@ func (s *Engine) DeletePhoto(id string) (*model.Photo, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+func (s *Engine) SaveMediaAsset(asset model.MediaAsset) error {
+	clean, err := model.ValidateMediaAsset(asset)
+	if err != nil {
+		return err
+	}
+	createdAt := strings.TrimSpace(clean.CreatedAt)
+	if createdAt == "" {
+		createdAt = store.NowISO()
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO media_assets (filename, content_type, data, size_bytes, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(filename) DO UPDATE SET
+			content_type = excluded.content_type,
+			data = excluded.data,
+			size_bytes = excluded.size_bytes,
+			created_at = excluded.created_at`,
+		clean.Filename, clean.ContentType, clean.Data, clean.SizeBytes, createdAt,
+	)
+	return err
+}
+
+func (s *Engine) GetMediaAsset(filename string) (*model.MediaAsset, error) {
+	clean, err := model.ValidateMediaFilename(filename)
+	if err != nil {
+		return nil, model.ErrNotFound
+	}
+	var asset model.MediaAsset
+	err = s.db.QueryRow(`
+		SELECT filename, content_type, data, size_bytes, created_at
+		FROM media_assets
+		WHERE filename = ?`, clean,
+	).Scan(&asset.Filename, &asset.ContentType, &asset.Data, &asset.SizeBytes, &asset.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, model.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if asset.ContentType == "" {
+		asset.ContentType = model.ContentTypeForMediaFilename(asset.Filename)
+	}
+	return &asset, nil
+}
+
+func (s *Engine) DeleteMediaAsset(filename string) error {
+	clean, err := model.ValidateMediaFilename(filename)
+	if err != nil {
+		return nil
+	}
+	_, err = s.db.Exec("DELETE FROM media_assets WHERE filename = ?", clean)
+	return err
 }
 
 func (s *Engine) ListPackages(activeOnly bool) ([]model.Package, error) {

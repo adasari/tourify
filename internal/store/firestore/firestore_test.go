@@ -1,6 +1,7 @@
 package firestore
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -359,5 +360,38 @@ func TestFirestoreStoreEndToEndWithServiceAccountAndAuthService(t *testing.T) {
 	}
 	if err := st.DeleteTestimonial(tItem.ID); err != nil {
 		t.Fatalf("DeleteTestimonial: %v", err)
+	}
+
+	// Verify inline media asset (<= 512 KiB) and chunked media asset (> 512 KiB) round-trips
+	smallImg := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB}
+	if err := st.SaveMediaAsset(model.MediaAsset{
+		Filename:    "fs-small.png",
+		ContentType: "image/png",
+		Data:        smallImg,
+	}); err != nil {
+		t.Fatalf("SaveMediaAsset inline: %v", err)
+	}
+	gotSmall, err := st.GetMediaAsset("fs-small.png")
+	if err != nil || !bytes.Equal(gotSmall.Data, smallImg) {
+		t.Fatalf("GetMediaAsset inline: got=%+v err=%v", gotSmall, err)
+	}
+
+	largeImg := bytes.Repeat([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x11, 0x22, 0x33, 0x44}, (firestoreMediaChunkBytes*2/8)+37)
+	if err := st.SaveMediaAsset(model.MediaAsset{
+		Filename:    "fs-large.jpg",
+		ContentType: "image/jpeg",
+		Data:        largeImg,
+	}); err != nil {
+		t.Fatalf("SaveMediaAsset chunked: %v", err)
+	}
+	gotLarge, err := st.GetMediaAsset("fs-large.jpg")
+	if err != nil || gotLarge.ContentType != "image/jpeg" || !bytes.Equal(gotLarge.Data, largeImg) {
+		t.Fatalf("GetMediaAsset chunked mismatch: err=%v len=%d want=%d", err, len(gotLarge.Data), len(largeImg))
+	}
+	if err := st.DeleteMediaAsset("fs-large.jpg"); err != nil {
+		t.Fatalf("DeleteMediaAsset chunked: %v", err)
+	}
+	if _, err := st.GetMediaAsset("fs-large.jpg"); !errors.Is(err, model.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after chunked media delete, got %v", err)
 	}
 }

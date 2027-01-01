@@ -2,6 +2,7 @@ package firestore
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,6 +102,23 @@ type adminSessionRecord struct {
 type photoRecord struct {
 	model.Photo
 	CreatedAt string `json:"createdAt"`
+}
+
+const firestoreMediaChunkBytes = 512 * 1024
+
+type mediaAssetRecord struct {
+	Filename    string `json:"filename"`
+	ContentType string `json:"contentType"`
+	SizeBytes   int64  `json:"sizeBytes"`
+	ChunkCount  int    `json:"chunkCount"`
+	DataBase64  string `json:"dataBase64,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+}
+
+type mediaChunkRecord struct {
+	Filename   string `json:"filename"`
+	Index      int    `json:"index"`
+	DataBase64 string `json:"dataBase64"`
 }
 
 type packageRecord struct {
@@ -862,6 +880,162 @@ func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
 		return nil, err
 	}
 	return &target.Photo, nil
+}
+
+func mediaChunkDocID(filename string, index int) string {
+	return fmt.Sprintf("%s__%d", filename, index)
+}
+
+func (s *Store) SaveMediaAsset(asset model.MediaAsset) error {
+	clean, err := model.ValidateMediaAsset(asset)
+	if err != nil {
+		return err
+	}
+	createdAt := strings.TrimSpace(clean.CreatedAt)
+	if createdAt == "" {
+		createdAt = store.NowISO()
+	}
+
+	ctx, cancel := s.client.ctx()
+	defer cancel()
+
+	prevChunks := 0
+	if existingDoc, found, err := s.client.getDoc(ctx, s.col("media_assets"), clean.Filename); err == nil && found {
+		if prev, decErr := decodeRecord[mediaAssetRecord](existingDoc); decErr == nil {
+			prevChunks = prev.ChunkCount
+		}
+	}
+
+	rec := mediaAssetRecord{
+		Filename:    clean.Filename,
+		ContentType: clean.ContentType,
+		SizeBytes:   clean.SizeBytes,
+		CreatedAt:   createdAt,
+	}
+	if len(clean.Data) <= firestoreMediaChunkBytes {
+		rec.DataBase64 = base64.StdEncoding.EncodeToString(clean.Data)
+		rec.ChunkCount = 0
+	} else {
+		chunkCount := (len(clean.Data) + firestoreMediaChunkBytes - 1) / firestoreMediaChunkBytes
+		rec.ChunkCount = chunkCount
+		for i := 0; i < chunkCount; i++ {
+			start := i * firestoreMediaChunkBytes
+			end := start + firestoreMediaChunkBytes
+			if end > len(clean.Data) {
+				end = len(clean.Data)
+			}
+			chunk := mediaChunkRecord{
+				Filename:   clean.Filename,
+				Index:      i,
+				DataBase64: base64.StdEncoding.EncodeToString(clean.Data[start:end]),
+			}
+			fields, err := encodeRecord(chunk, map[string]fsValue{
+				"filename": fsString(clean.Filename),
+				"index":    fsInt(int64(i)),
+			})
+			if err != nil {
+				return err
+			}
+			if err := s.client.setDoc(ctx, s.col("media_asset_chunks"), mediaChunkDocID(clean.Filename, i), fields); err != nil {
+				return err
+			}
+		}
+	}
+
+	fields, err := encodeRecord(rec, map[string]fsValue{
+		"filename":    fsString(rec.Filename),
+		"contentType": fsString(rec.ContentType),
+		"sizeBytes":   fsInt(rec.SizeBytes),
+		"chunkCount":  fsInt(int64(rec.ChunkCount)),
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.client.setDoc(ctx, s.col("media_assets"), rec.Filename, fields); err != nil {
+		return err
+	}
+	for i := rec.ChunkCount; i < prevChunks; i++ {
+		_ = s.client.deleteDoc(ctx, s.col("media_asset_chunks"), mediaChunkDocID(rec.Filename, i))
+	}
+	return nil
+}
+
+func (s *Store) GetMediaAsset(filename string) (*model.MediaAsset, error) {
+	clean, err := model.ValidateMediaFilename(filename)
+	if err != nil {
+		return nil, model.ErrNotFound
+	}
+	ctx, cancel := s.client.ctx()
+	defer cancel()
+
+	doc, found, err := s.client.getDoc(ctx, s.col("media_assets"), clean)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, model.ErrNotFound
+	}
+	rec, err := decodeRecord[mediaAssetRecord](doc)
+	if err != nil {
+		return nil, err
+	}
+
+	var data []byte
+	if rec.ChunkCount == 0 {
+		data, err = base64.StdEncoding.DecodeString(rec.DataBase64)
+		if err != nil {
+			return nil, fmt.Errorf("decode media asset %q: %w", clean, err)
+		}
+	} else {
+		data = make([]byte, 0, rec.SizeBytes)
+		for i := 0; i < rec.ChunkCount; i++ {
+			chunkDoc, chunkFound, err := s.client.getDoc(ctx, s.col("media_asset_chunks"), mediaChunkDocID(clean, i))
+			if err != nil {
+				return nil, err
+			}
+			if !chunkFound {
+				return nil, model.ErrNotFound
+			}
+			chunk, err := decodeRecord[mediaChunkRecord](chunkDoc)
+			if err != nil {
+				return nil, err
+			}
+			part, err := base64.StdEncoding.DecodeString(chunk.DataBase64)
+			if err != nil {
+				return nil, fmt.Errorf("decode media asset chunk %q[%d]: %w", clean, i, err)
+			}
+			data = append(data, part...)
+		}
+	}
+	ct := rec.ContentType
+	if ct == "" {
+		ct = model.ContentTypeForMediaFilename(clean)
+	}
+	return &model.MediaAsset{
+		Filename:    clean,
+		ContentType: ct,
+		Data:        data,
+		SizeBytes:   int64(len(data)),
+		CreatedAt:   rec.CreatedAt,
+	}, nil
+}
+
+func (s *Store) DeleteMediaAsset(filename string) error {
+	clean, err := model.ValidateMediaFilename(filename)
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := s.client.ctx()
+	defer cancel()
+
+	if doc, found, err := s.client.getDoc(ctx, s.col("media_assets"), clean); err == nil && found {
+		if rec, decErr := decodeRecord[mediaAssetRecord](doc); decErr == nil {
+			for i := 0; i < rec.ChunkCount; i++ {
+				_ = s.client.deleteDoc(ctx, s.col("media_asset_chunks"), mediaChunkDocID(clean, i))
+			}
+		}
+	}
+	return s.client.deleteDoc(ctx, s.col("media_assets"), clean)
 }
 
 func (s *Store) listPackageRecords(ctx context.Context, includeDeleted bool) ([]packageRecord, error) {

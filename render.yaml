@@ -57,8 +57,9 @@ services:
 # - To enable email/WhatsApp alerts later, set EMAIL_ENABLED=true / WHATSAPP_ENABLED=true
 #   and add provider secrets (EMAIL_API_KEY, EMAIL_FROM, EMAIL_TO, WHATSAPP_TO, etc.)
 #   in Render Dashboard -> Environment.
-# - Render's free plan uses ephemeral storage. To persist local SQLite and uploaded photos across
-#   redeploys, upgrade to plan: starter, change DATA_DIR to /var/data, and add:
+# - Uploaded photos and logos are persisted in the database (media_assets) and cached locally under
+#   $DATA_DIR/uploads/ (auto-hydrating from DB on cache miss), so they survive Render Free redeploys
+#   when using Turso or Firestore. A paid persistent disk is only needed if you switch to STORE_DRIVER=sqlite:
 #     disk:
 #       name: tourify-data
 #       mountPath: /var/data

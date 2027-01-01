@@ -24,16 +24,17 @@ const (
 )
 
 var (
-	idPattern        = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
-	slugPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
-	panelPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}/[a-z0-9][a-z0-9-]{0,39}$`)
-	hexColorPattern  = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	phoneChars       = regexp.MustCompile(`^\+?[\d ()-]+$`)
-	phoneDigitCheck  = regexp.MustCompile(`^[1-9]\d{6,14}$`)
-	emailPattern     = regexp.MustCompile(`^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$`)
-	photoSrcPattern  = regexp.MustCompile(`^(assets/(home|packages|gallery|booking|contact)/images/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)|uploads/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp))$`)
-	logoLocalPattern = regexp.MustCompile(`^(assets/[a-zA-Z0-9/_.-]+\.(jpg|jpeg|png|webp|svg)|uploads/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp))$`)
-	datePattern      = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	idPattern            = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
+	slugPattern          = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+	panelPattern         = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}/[a-z0-9][a-z0-9-]{0,39}$`)
+	hexColorPattern      = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	phoneChars           = regexp.MustCompile(`^\+?[\d ()-]+$`)
+	phoneDigitCheck      = regexp.MustCompile(`^[1-9]\d{6,14}$`)
+	emailPattern         = regexp.MustCompile(`^[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+$`)
+	photoSrcPattern      = regexp.MustCompile(`^(assets/(home|packages|gallery|booking|contact)/images/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)|uploads/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp))$`)
+	logoLocalPattern     = regexp.MustCompile(`^(assets/[a-zA-Z0-9/_.-]+\.(jpg|jpeg|png|webp|svg)|uploads/[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp))$`)
+	mediaFilenamePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp)$`)
+	datePattern          = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 	ValidFolders = map[string]bool{
 		"home": true, "packages": true, "gallery": true, "booking": true, "contact": true,
@@ -266,6 +267,16 @@ type Photo struct {
 	Category  string `json:"category"`
 	Enabled   bool   `json:"enabled"`
 	SortOrder int    `json:"sortOrder,omitempty"`
+}
+
+// MediaAsset represents a binary uploaded image persisted in the database so
+// local uploads/ directories can be treated as a rebuildable disk cache.
+type MediaAsset struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+	SizeBytes   int64
+	CreatedAt   string
 }
 
 type Testimonial struct {
@@ -951,6 +962,57 @@ func ValidatePhoto(p *Photo) error {
 		return err
 	}
 	return requireText(p.Alt, "Photo description", 300, false)
+}
+
+func ValidateMediaFilename(name string) (string, error) {
+	cleaned := strings.TrimSpace(name)
+	if cleaned == "" || strings.HasPrefix(cleaned, ".") || strings.Contains(cleaned, "..") || strings.ContainsAny(cleaned, `/\`) {
+		return "", errors.New("Invalid media filename.")
+	}
+	if !mediaFilenamePattern.MatchString(cleaned) {
+		return "", errors.New("Invalid media filename.")
+	}
+	return cleaned, nil
+}
+
+func ContentTypeForMediaFilename(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.HasSuffix(lower, ".jpg"), strings.HasSuffix(lower, ".jpeg"):
+		return "image/jpeg"
+	case strings.HasSuffix(lower, ".png"):
+		return "image/png"
+	case strings.HasSuffix(lower, ".webp"):
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+func ValidateMediaAsset(asset MediaAsset) (MediaAsset, error) {
+	name, err := ValidateMediaFilename(asset.Filename)
+	if err != nil {
+		return MediaAsset{}, err
+	}
+	if len(asset.Data) == 0 {
+		return MediaAsset{}, errors.New("Media asset data is empty.")
+	}
+	if len(asset.Data) > MaxUploadBytes {
+		return MediaAsset{}, fmt.Errorf("Media asset exceeds the %d MB limit.", MaxUploadBytes/(1024*1024))
+	}
+	ct := strings.ToLower(strings.TrimSpace(asset.ContentType))
+	if ct == "" {
+		ct = ContentTypeForMediaFilename(name)
+	}
+	switch ct {
+	case "image/jpeg", "image/png", "image/webp":
+	default:
+		return MediaAsset{}, errors.New("Unsupported media content type.")
+	}
+	asset.Filename = name
+	asset.ContentType = ct
+	asset.SizeBytes = int64(len(asset.Data))
+	return asset, nil
 }
 
 func ValidateTestimonial(t *Testimonial) error {
