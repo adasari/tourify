@@ -11,17 +11,16 @@ A reusable, single-window service showcase and booking web platform powered by a
 
 ### Option 1 — Boat Tourism (default profile)
 
-By default (`service-config.json` has `"storage.driver": "turso"`), the server connects to **Turso / libSQL** using encrypted credentials (`TURSO_DATABASE_URL`, encrypted `TURSO_AUTH_TOKEN`, and `SECRET_ENCRYPTION_KEY`):
+By default (`service-config.json` has `"storage.driver": "turso"`), the server connects to **Turso / libSQL** using encrypted credentials (`TURSO_DATABASE_URL`, encrypted `TURSO_AUTH_TOKEN`, and `SECRET_ENCRYPTION_KEY`). On startup, `cmd/server` automatically loads gitignored `.env` / `.env.turso` locally (or Render's `/etc/secrets/.env` Secret File) without overriding real OS/Render environment variables:
 
 ```sh
-# Default: Turso / libSQL (e.g. from a local gitignored .env.turso)
-set -a && source .env.turso && set +a
-ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
+# Default: Turso / libSQL (auto-loads local .env / .env.turso)
+go run ./cmd/server
+# equivalent npm script:
+npm start
 
-# Quick local-only dev start using local SQLite (./data/boat-tourism.sqlite)
+# Quick local-only dev start using local SQLite (overrides .env without editing it)
 STORE_DRIVER=sqlite ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
-# Or auto-generated one-time local admin password:
-STORE_DRIVER=sqlite go run ./cmd/server
 ```
 
 Open **http://127.0.0.1:4173** (public) and **http://127.0.0.1:4173/admin** (admin).

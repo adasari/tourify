@@ -28,17 +28,24 @@ import (
 )
 
 func main() {
+	rootDir, err := os.Getwd()
+	if err != nil {
+		log.Fatalf("resolve working directory: %v", err)
+	}
+
+	// Auto-load optional local .env / .env.turso (or Render Secret File /etc/secrets/.env)
+	// without overwriting variables already provided by the shell or Render Dashboard.
+	loadedEnvFiles, err := config.LoadDotEnv(rootDir)
+	if err != nil {
+		log.Fatalf("load dotenv: %v", err)
+	}
+
 	if len(os.Args) > 1 && os.Args[1] == "secret" {
 		if err := runSecretCLI(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}
 		return
-	}
-
-	rootDir, err := os.Getwd()
-	if err != nil {
-		log.Fatalf("resolve working directory: %v", err)
 	}
 
 	serviceCfg, err := config.Load(rootDir)
@@ -168,6 +175,13 @@ func main() {
 		displayHost = "localhost"
 	}
 	log.Printf("Boat tourism website: http://%s:%s", displayHost, serviceCfg.Server.Port)
+	if len(loadedEnvFiles) > 0 {
+		names := make([]string, len(loadedEnvFiles))
+		for i, p := range loadedEnvFiles {
+			names[i] = filepath.Base(p)
+		}
+		log.Printf("Loaded env files:     %s (OS/Render env vars take precedence)", strings.Join(names, ", "))
+	}
 	if !degraded {
 		log.Printf("Admin dashboard:      http://%s:%s/admin (username: %s)", displayHost, serviceCfg.Server.Port, adminUser)
 		log.Printf("Data store:           %s (%s, auth: %s)", storeInfo.Driver, storeInfo.Target, storeInfo.AuthSummary)

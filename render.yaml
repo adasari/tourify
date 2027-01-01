@@ -47,15 +47,13 @@ services:
       - key: ADMIN_PASSWORD
         sync: false
 
-# Optional:
-# - To use a remote SQLite database on Turso (persists bookings/packages/settings even on Render Free),
-#   generate a SECRET_ENCRYPTION_KEY and encrypt your Turso auth token locally:
+# Turso (default store):
+# - Locally, copy .env.example to .env (chmod 600, gitignored); cmd/server auto-loads .env on startup.
+# - On Render, set TURSO_DATABASE_URL, TURSO_AUTH_TOKEN (enc:v1:...), and SECRET_ENCRYPTION_KEY in
+#   Render Dashboard -> Environment (or upload your local .env as a Render Secret File named ".env").
+#   To generate a key and encrypt a token locally:
 #     SECRET_ENCRYPTION_KEY=$(go run ./cmd/server secret keygen)
 #     printf '%s' "<raw-turso-token>" | SECRET_ENCRYPTION_KEY="$SECRET_ENCRYPTION_KEY" go run ./cmd/server secret encrypt
-#   Then set these in Render Dashboard -> Environment (keep secrets out of git):
-#     TURSO_DATABASE_URL=libsql://<your-db>.turso.io
-#     TURSO_AUTH_TOKEN=enc:v1:...
-#     SECRET_ENCRYPTION_KEY=<generated-key>
 # - To enable email/WhatsApp alerts later, set EMAIL_ENABLED=true / WHATSAPP_ENABLED=true
 #   and add provider secrets (EMAIL_API_KEY, EMAIL_FROM, EMAIL_TO, WHATSAPP_TO, etc.)
 #   in Render Dashboard -> Environment.
