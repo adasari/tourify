@@ -61,7 +61,8 @@ const PublicSiteApp = {
     const { menuOpen, scrolled, activeSectionId, closeMenu, toggleMenu } = useNavigation(
       headerRef,
       toggleRef,
-      navSections
+      navSections,
+      activeSections
     );
 
     const handleBookPackage = item => {

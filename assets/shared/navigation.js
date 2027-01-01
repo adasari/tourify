@@ -1,6 +1,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "../vendor/vue.esm-browser.prod.js";
+import { parseSectionHash } from "./shared.js";
 
-export function useNavigation(headerRef, toggleRef, navSections) {
+export function useNavigation(headerRef, toggleRef, navSections, activeSections = navSections) {
   const menuOpen = ref(false);
   const scrolled = ref(false);
   const activeSectionId = ref("");
@@ -11,6 +12,10 @@ export function useNavigation(headerRef, toggleRef, navSections) {
   let queued = false;
   let lastHeaderHeight = 0;
   let resizeObserver = null;
+  let initialHashHandled = false;
+  let userInteracted = false;
+  let loadTimer = null;
+  let loadListenerAttached = false;
 
   const syncHeaderHeight = () => {
     const header = headerRef.value;
@@ -37,6 +42,60 @@ export function useNavigation(headerRef, toggleRef, navSections) {
     activeSectionId.value = current;
   };
 
+  const scrollToCurrentHash = () => {
+    const targetId = parseSectionHash(window.location.hash);
+    if (!targetId) return false;
+    const target = document.getElementById(targetId);
+    if (!target) return false;
+    const headerHeight = headerRef.value
+      ? Math.ceil(headerRef.value.getBoundingClientRect().height)
+      : 73;
+    const top = Math.max(0, Math.round(window.scrollY + target.getBoundingClientRect().top - headerHeight));
+    window.scrollTo({ top, behavior: "instant" });
+    return true;
+  };
+
+  const cancelPendingHashRestore = () => {
+    userInteracted = true;
+    clearTimeout(loadTimer);
+    window.removeEventListener("keydown", onScrollKeyDown);
+    if (loadListenerAttached) {
+      window.removeEventListener("load", onWindowLoad);
+      loadListenerAttached = false;
+    }
+  };
+
+  const onWindowLoad = () => {
+    loadListenerAttached = false;
+    if (userInteracted) return;
+    loadTimer = setTimeout(() => {
+      if (userInteracted) return;
+      syncHeaderHeight();
+      if (scrollToCurrentHash()) updateScroll();
+    }, 0);
+  };
+
+  const restoreInitialHash = () => {
+    if (initialHashHandled || userInteracted) return;
+    if (!parseSectionHash(window.location.hash)) {
+      initialHashHandled = true;
+      return;
+    }
+    if (!scrollToCurrentHash()) return;
+    initialHashHandled = true;
+    updateScroll();
+    requestAnimationFrame(() => {
+      if (userInteracted) return;
+      syncHeaderHeight();
+      scrollToCurrentHash();
+      updateScroll();
+    });
+    if (document.readyState !== "complete" && !loadListenerAttached) {
+      loadListenerAttached = true;
+      window.addEventListener("load", onWindowLoad, { once: true });
+    }
+  };
+
   const onScroll = () => {
     if (!queued) {
       queued = true;
@@ -57,8 +116,18 @@ export function useNavigation(headerRef, toggleRef, navSections) {
     }
   };
 
+  const onScrollKeyDown = event => {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+      cancelPendingHashRestore();
+    }
+  };
+
   onMounted(() => {
     window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("wheel", cancelPendingHashRestore, { passive: true, once: true });
+    window.addEventListener("touchstart", cancelPendingHashRestore, { passive: true, once: true });
+    window.addEventListener("pointerdown", cancelPendingHashRestore, { passive: true, once: true });
+    window.addEventListener("keydown", onScrollKeyDown, { passive: true });
     document.addEventListener("click", onDocClick);
     document.addEventListener("keydown", onKeyDown);
     if (headerRef.value && typeof ResizeObserver !== "undefined") {
@@ -69,18 +138,26 @@ export function useNavigation(headerRef, toggleRef, navSections) {
       resizeObserver.observe(headerRef.value);
     }
     syncHeaderHeight();
+    restoreInitialHash();
     updateScroll();
   });
 
-  watch(navSections, () => {
+  watch([navSections, activeSections], () => {
     nextTick(() => {
       syncHeaderHeight();
+      restoreInitialHash();
       updateScroll();
     });
   }, { deep: true });
 
   onBeforeUnmount(() => {
+    clearTimeout(loadTimer);
+    if (loadListenerAttached) window.removeEventListener("load", onWindowLoad);
     window.removeEventListener("scroll", onScroll);
+    window.removeEventListener("wheel", cancelPendingHashRestore);
+    window.removeEventListener("touchstart", cancelPendingHashRestore);
+    window.removeEventListener("pointerdown", cancelPendingHashRestore);
+    window.removeEventListener("keydown", onScrollKeyDown);
     document.removeEventListener("click", onDocClick);
     document.removeEventListener("keydown", onKeyDown);
     resizeObserver?.disconnect();

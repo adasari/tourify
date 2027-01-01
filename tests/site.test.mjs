@@ -40,6 +40,7 @@ import {
   paginateList,
   filterPackagesByCategories,
   parsePackageHash,
+  parseSectionHash,
   MAX_PHOTOS,
   MAX_PACKAGES,
   MAX_PRICING_TIERS,
@@ -718,6 +719,16 @@ test("parsePackageHash extracts deep-linked package IDs cleanly", () => {
   assert.equal(parsePackageHash("#package="), "");
   assert.equal(parsePackageHash(""), "");
   assert.equal(parsePackageHash(null), "");
+});
+
+test("parseSectionHash extracts valid section anchors without matching package deep links", () => {
+  assert.equal(parseSectionHash("#gallery"), "gallery");
+  assert.equal(parseSectionHash("#custom_faq-2"), "custom_faq-2");
+  assert.equal(parseSectionHash("#package=papikondalu-lambasingi-3day"), "");
+  assert.equal(parseSectionHash("#../evil"), "");
+  assert.equal(parseSectionHash("#"), "");
+  assert.equal(parseSectionHash(""), "");
+  assert.equal(parseSectionHash(null), "");
 });
 
 test("admin photo helpers collect deduplicated labels, resolve + Create new label, filter, and paginate", () => {

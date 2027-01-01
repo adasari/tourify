@@ -791,6 +791,11 @@ export function parsePackageHash(hash) {
   return match ? match[1] : "";
 }
 
+export function parseSectionHash(hash) {
+  const match = /^#([a-zA-Z0-9_-]{1,80})$/.exec(String(hash || "").trim());
+  return match ? match[1] : "";
+}
+
 export const NO_PHOTO_LABEL = "__none__";
 export const NO_PHOTO_LABEL_TEXT = "No label";
 export const NEW_PHOTO_LABEL = "__new__";
