@@ -3,7 +3,8 @@ import {
   collectPhotoLabelOptions,
   filterPhotosByLabels,
   mediaPreviewSrc,
-  NO_PHOTO_LABEL
+  NO_PHOTO_LABEL,
+  normalizePhotoCategory
 } from "../../shared/shared.js";
 import { FilterPopover } from "./FilterPopover.js";
 
@@ -46,7 +47,8 @@ export const GalleryPanel = {
           items.push({
             key: `${rowIdx}-${i}-${photo.id || photo.src}`,
             src: mediaPreviewSrc(photo.src),
-            alt: i < ordered.length ? photo.alt : ""
+            alt: i < ordered.length ? photo.alt : "",
+            label: normalizePhotoCategory(photo.category)
           });
         }
         return { reverse: Boolean(rowIdx), items };
@@ -113,26 +115,36 @@ export const GalleryPanel = {
           :class="{ reverse: row.reverse }"
         >
           <div class="ribbon-group">
-            <img
+            <figure
               v-for="img in row.items"
               :key="img.key"
-              :src="img.src"
-              :alt="img.alt"
-              loading="lazy"
-              width="340"
-              height="220"
+              class="ribbon-item"
             >
+              <img
+                :src="img.src"
+                :alt="img.alt"
+                loading="lazy"
+                width="340"
+                height="220"
+              >
+              <figcaption v-if="img.label" class="ribbon-label">{{ img.label }}</figcaption>
+            </figure>
           </div>
           <div class="ribbon-group" aria-hidden="true">
-            <img
+            <div
               v-for="img in row.items"
               :key="'dup-' + img.key"
-              :src="img.src"
-              alt=""
-              loading="lazy"
-              width="340"
-              height="220"
+              class="ribbon-item"
             >
+              <img
+                :src="img.src"
+                alt=""
+                loading="lazy"
+                width="340"
+                height="220"
+              >
+              <span v-if="img.label" class="ribbon-label">{{ img.label }}</span>
+            </div>
           </div>
         </div>
       </div>

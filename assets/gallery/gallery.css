@@ -7,7 +7,9 @@
 .photo-ribbon { display: flex; width: max-content; height: 100%; min-height: 0; animation: ribbon-scroll 65s linear infinite; }
 .photo-ribbon.reverse { animation-direction: reverse; animation-duration: 72s; }
 .ribbon-group { display: flex; gap: 14px; padding-right: 14px; height: 100%; }
-.ribbon-group img { width: auto; height: 100%; aspect-ratio: 3 / 2; flex-shrink: 0; border-radius: 10px; }
+.ribbon-item { position: relative; margin: 0; width: auto; height: 100%; aspect-ratio: 3 / 2; flex-shrink: 0; border-radius: 10px; overflow: hidden; background: var(--surface-media); }
+.ribbon-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ribbon-label { position: absolute; bottom: 10px; left: 10px; z-index: 2; max-width: calc(100% - 20px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 11px; border-radius: 999px; background: var(--badge-bg); border: 1px solid var(--header-border-strong); color: #ffffff; font-size: var(--text-2xs); font-weight: 600; letter-spacing: .01em; backdrop-filter: blur(6px); pointer-events: none; }
 .photo-ribbons:hover .photo-ribbon, .photo-ribbons.is-paused .photo-ribbon { animation-play-state: paused; }
 @keyframes ribbon-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 @media (max-width: 760px) {
@@ -17,6 +19,7 @@
   .gallery-controls { width: 100%; justify-content: flex-start; gap: 8px; }
   .photo-ribbons { flex: none; height: 340px; padding: 10px; gap: 10px; border-radius: 12px; }
   .ribbon-group { gap: 10px; padding-right: 10px; }
+  .ribbon-label { bottom: 7px; left: 7px; max-width: calc(100% - 14px); padding: 3px 9px; font-size: 11px; }
 }
 @media (max-height: 560px) {
   .photo-ribbons { flex: none; height: 280px; }
