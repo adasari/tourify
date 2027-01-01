@@ -238,7 +238,12 @@ Backend service settings live in `service-config.json` and can be overridden via
 ```json
 {
   "server": { "host": "", "port": "4173" },
-  "storage": { "dataDir": "data" },
+  "storage": {
+    "driver": "local",
+    "dataDir": "data",
+    "databaseUrl": "",
+    "authTokenEncrypted": ""
+  },
   "cache": { "enabled": true, "ttl": "10m", "maxEntries": 512 },
   "fallback": { "enabled": true, "file": "site-config.json" },
   "notifications": {
@@ -268,6 +273,33 @@ Backend service settings live in `service-config.json` and can be overridden via
 - Every admin/booking write immediately invalidates affected cache keys so updates appear right away; authentication and session checks always bypass the cache.
 - Set `"enabled": false` in `service-config.json` or `CACHE_ENABLED=false` to disable caching completely without changing any store or handler code.
 - **Default JSON fallback (`fallback`)**: sits outside the cache layer so public site reads follow **Cache → Database → Default JSON** (`site-config.json` by default). When the cache is empty (or disabled) and the database fails, the server returns the default JSON data without caching the fallback — recovering automatically as soon as the database is healthy again.
+
+### Remote SQLite (Turso / libSQL) with encrypted auth tokens
+
+By default, the server uses a local SQLite file (`$DATA_DIR/boat-tourism.sqlite`). You can optionally point the server to a remote **Turso / libSQL** database (`libsql://...` or `https://...`) so bookings, packages, testimonials, settings, and admin accounts persist across deploys (even on Render's free plan).
+
+For security, **plaintext auth tokens are rejected** in both `service-config.json` and environment variables (`TURSO_AUTH_TOKEN` / `DATABASE_AUTH_TOKEN`), as well as `?authToken=...` query parameters. Tokens must be encrypted as `enc:v1:...` (AES-256-GCM + scrypt) and decrypted at startup using `SECRET_ENCRYPTION_KEY` (kept only in your secret environment).
+
+1. **Generate a 256-bit encryption key & encrypt your Turso token:**
+   ```sh
+   # Generate a random SECRET_ENCRYPTION_KEY (store this only in Render Dashboard / local .env)
+   export SECRET_ENCRYPTION_KEY="$(go run ./cmd/server secret keygen)"
+
+   # Encrypt your Turso token via stdin (keeps raw token out of shell args)
+   printf '%s' "<your-turso-auth-token>" | go run ./cmd/server secret encrypt
+   # Outputs: enc:v1:...
+   ```
+2. **Option A — Configure via environment variables (recommended for Render & local `.env`):**
+   ```sh
+   TURSO_DATABASE_URL="libsql://<your-db>.turso.io" \
+   TURSO_AUTH_TOKEN="enc:v1:..." \
+   SECRET_ENCRYPTION_KEY="<your-generated-key>" \
+   ADMIN_USERNAME=admin ADMIN_PASSWORD="StrongPassword123!" \
+   go run ./cmd/server
+   ```
+3. **Option B — Configure URL + encrypted token in `service-config.json`:**
+   Set `"driver": "turso"`, `"databaseUrl": "libsql://<your-db>.turso.io"`, and `"authTokenEncrypted": "enc:v1:..."` inside `storage`, and supply only `SECRET_ENCRYPTION_KEY` as an environment variable at runtime. To temporarily force local SQLite without clearing `databaseUrl`, set `DB_DRIVER=local`.
+4. **Uploaded images note:** Turso stores all SQLite tables remotely, while binary files uploaded via `/admin` are still stored under `$DATA_DIR/uploads`.
 
 ### Notifications (Email, WhatsApp & extensible `notifications.Channel` architecture)
 

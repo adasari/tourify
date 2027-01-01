@@ -4,7 +4,10 @@
     "port": "4173"
   },
   "storage": {
-    "dataDir": "data"
+    "driver": "local",
+    "dataDir": "data",
+    "databaseUrl": "",
+    "authTokenEncrypted": ""
   },
   "cache": {
     "enabled": true,

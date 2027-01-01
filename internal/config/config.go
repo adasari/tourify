@@ -4,35 +4,42 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"boat-tourism/internal/secretbox"
 )
 
 const (
-	DefaultServiceConfigFile = "service-config.json"
-	DefaultPort              = "4173"
-	DefaultDataDir           = "data"
-	DefaultCacheEnabled      = true
-	DefaultCacheTTL          = 10 * time.Minute
-	DefaultCacheMaxEntries   = 512
-	DefaultFallbackEnabled     = true
-	DefaultFallbackFile        = "site-config.json"
-	DefaultEmailEnabled              = false
-	DefaultEmailProvider             = "brevo"
-	DefaultEmailNotifyCustomer       = true
-	DefaultEmailTimeout              = 15 * time.Second
-	DefaultWhatsAppEnabled           = false
-	DefaultWhatsAppProvider          = "meta"
-	DefaultWhatsAppNotifyCustomer    = true
-	DefaultWhatsAppTimeout           = 15 * time.Second
-	DefaultWhatsAppMetaAPIVersion    = "v21.0"
-	DefaultWhatsAppTemplateLanguage  = "en"
+	DefaultServiceConfigFile        = "service-config.json"
+	DefaultPort                     = "4173"
+	DefaultDataDir                  = "data"
+	DefaultStorageDriver            = "local"
+	DefaultCacheEnabled             = true
+	DefaultCacheTTL                 = 10 * time.Minute
+	DefaultCacheMaxEntries          = 512
+	DefaultFallbackEnabled          = true
+	DefaultFallbackFile             = "site-config.json"
+	DefaultEmailEnabled             = false
+	DefaultEmailProvider            = "brevo"
+	DefaultEmailNotifyCustomer      = true
+	DefaultEmailTimeout             = 15 * time.Second
+	DefaultWhatsAppEnabled          = false
+	DefaultWhatsAppProvider         = "meta"
+	DefaultWhatsAppNotifyCustomer   = true
+	DefaultWhatsAppTimeout          = 15 * time.Second
+	DefaultWhatsAppMetaAPIVersion   = "v21.0"
+	DefaultWhatsAppTemplateLanguage = "en"
 )
 
 const (
+	StorageDriverLocal = "local"
+	StorageDriverTurso = "turso"
+
 	EmailProviderResend   = "resend"
 	EmailProviderBrevo    = "brevo"
 	EmailProviderGmailAPI = "gmail_api"
@@ -47,7 +54,15 @@ type ServerConfig struct {
 }
 
 type StorageConfig struct {
-	DataDir string
+	Driver          string
+	DataDir         string
+	DatabaseURL     string
+	AuthToken       string
+	AuthTokenSource string
+}
+
+func (s StorageConfig) IsRemote() bool {
+	return s.Driver == StorageDriverTurso
 }
 
 type CacheConfig struct {
@@ -125,7 +140,11 @@ type fileServerConfig struct {
 }
 
 type fileStorageConfig struct {
-	DataDir string `json:"dataDir"`
+	Driver             string `json:"driver"`
+	DataDir            string `json:"dataDir"`
+	DatabaseURL        string `json:"databaseUrl"`
+	AuthTokenEncrypted string `json:"authTokenEncrypted"`
+	AuthToken          string `json:"authToken"`
 }
 
 type fileCacheConfig struct {
@@ -166,6 +185,7 @@ func Default(rootDir string) ServiceConfig {
 			Port: DefaultPort,
 		},
 		Storage: StorageConfig{
+			Driver:  DefaultStorageDriver,
 			DataDir: filepath.Join(rootDir, DefaultDataDir),
 		},
 		Cache: CacheConfig{
@@ -218,6 +238,10 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 	}
 
 	hostConfigured := false
+	storageDriverExplicit := false
+	rawStorageToken := ""
+	rawStorageTokenSource := ""
+
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		if explicitPath != "" || !errors.Is(err, os.ErrNotExist) {
@@ -240,8 +264,33 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 			}
 		}
 		if fc.Storage != nil {
+			if drv := strings.TrimSpace(fc.Storage.Driver); drv != "" {
+				normalized, err := normalizeStorageDriver(drv)
+				if err != nil {
+					return ServiceConfig{}, fmt.Errorf("invalid storage.driver in %q: %w", configPath, err)
+				}
+				cfg.Storage.Driver = normalized
+				storageDriverExplicit = true
+			}
 			if d := strings.TrimSpace(fc.Storage.DataDir); d != "" {
 				cfg.Storage.DataDir = resolvePath(rootDir, d)
+			}
+			if u := strings.TrimSpace(fc.Storage.DatabaseURL); u != "" {
+				cfg.Storage.DatabaseURL = u
+			}
+			if tok := strings.TrimSpace(fc.Storage.AuthToken); tok != "" {
+				if !secretbox.IsEncrypted(tok) {
+					return ServiceConfig{}, fmt.Errorf("storage.authToken in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt' and store the encrypted value in storage.authTokenEncrypted", configPath, secretbox.Prefix)
+				}
+				rawStorageToken = tok
+				rawStorageTokenSource = "service-config.json"
+			}
+			if tok := strings.TrimSpace(fc.Storage.AuthTokenEncrypted); tok != "" {
+				if !secretbox.IsEncrypted(tok) {
+					return ServiceConfig{}, fmt.Errorf("storage.authTokenEncrypted in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt'", configPath, secretbox.Prefix)
+				}
+				rawStorageToken = tok
+				rawStorageTokenSource = "service-config.json"
 			}
 		}
 		if fc.Cache != nil {
@@ -361,6 +410,52 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 
 	if envDataDir := strings.TrimSpace(getenv("DATA_DIR")); envDataDir != "" {
 		cfg.Storage.DataDir = resolvePath(rootDir, envDataDir)
+	}
+	if envDBDriver := strings.TrimSpace(getenv("DB_DRIVER")); envDBDriver != "" {
+		normalized, err := normalizeStorageDriver(envDBDriver)
+		if err != nil {
+			return ServiceConfig{}, fmt.Errorf("invalid DB_DRIVER=%q: %w", envDBDriver, err)
+		}
+		cfg.Storage.Driver = normalized
+		storageDriverExplicit = true
+	}
+	if envDBURL := firstNonEmptyEnv(getenv, "TURSO_DATABASE_URL", "DATABASE_URL"); envDBURL != "" {
+		cfg.Storage.DatabaseURL = envDBURL
+	}
+	if envTok, envName := firstNonEmptyEnvWithName(getenv, "TURSO_AUTH_TOKEN", "TURSO_AUTH_TOKEN_ENCRYPTED", "DATABASE_AUTH_TOKEN"); envTok != "" {
+		if !secretbox.IsEncrypted(envTok) {
+			return ServiceConfig{}, fmt.Errorf("%s must be encrypted (%s...); encrypt it with 'SECRET_ENCRYPTION_KEY=<key> go run ./cmd/server secret encrypt'", envName, secretbox.Prefix)
+		}
+		rawStorageToken = envTok
+		rawStorageTokenSource = envName
+	}
+
+	if !storageDriverExplicit && cfg.Storage.DatabaseURL != "" {
+		cfg.Storage.Driver = StorageDriverTurso
+	}
+
+	if cfg.Storage.IsRemote() {
+		if cfg.Storage.DatabaseURL == "" {
+			return ServiceConfig{}, errors.New("remote SQLite driver requires storage.databaseUrl or TURSO_DATABASE_URL")
+		}
+		isLoopback, err := validateRemoteDatabaseURL(cfg.Storage.DatabaseURL)
+		if err != nil {
+			return ServiceConfig{}, fmt.Errorf("invalid remote SQLite database URL: %w", err)
+		}
+		if rawStorageToken != "" {
+			encKey := firstNonEmptyEnv(getenv, "SECRET_ENCRYPTION_KEY", "TURSO_TOKEN_ENCRYPTION_KEY")
+			if encKey == "" {
+				return ServiceConfig{}, fmt.Errorf("SECRET_ENCRYPTION_KEY is required to decrypt %s", rawStorageTokenSource)
+			}
+			plainToken, err := secretbox.Decrypt(rawStorageToken, encKey)
+			if err != nil {
+				return ServiceConfig{}, fmt.Errorf("decrypt %s: %w", rawStorageTokenSource, err)
+			}
+			cfg.Storage.AuthToken = plainToken
+			cfg.Storage.AuthTokenSource = rawStorageTokenSource
+		} else if !isLoopback {
+			return ServiceConfig{}, fmt.Errorf("remote SQLite URL (%s) requires an encrypted auth token (%s...) via TURSO_AUTH_TOKEN or storage.authTokenEncrypted", secretbox.RedactURL(cfg.Storage.DatabaseURL), secretbox.Prefix)
+		}
 	}
 
 	if envCacheEnabled := strings.TrimSpace(getenv("CACHE_ENABLED")); envCacheEnabled != "" {
@@ -504,6 +599,59 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 	}
 
 	return cfg, nil
+}
+
+func normalizeStorageDriver(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StorageDriverLocal, "sqlite", "sqlite3", "file":
+		return StorageDriverLocal, nil
+	case StorageDriverTurso, "libsql", "remote":
+		return StorageDriverTurso, nil
+	default:
+		return "", errors.New("expected one of: local, turso")
+	}
+}
+
+func firstNonEmptyEnv(getenv func(string) string, keys ...string) string {
+	val, _ := firstNonEmptyEnvWithName(getenv, keys...)
+	return val
+}
+
+func firstNonEmptyEnvWithName(getenv func(string) string, keys ...string) (string, string) {
+	for _, k := range keys {
+		if v := strings.TrimSpace(getenv(k)); v != "" {
+			return v, k
+		}
+	}
+	return "", ""
+}
+
+func validateRemoteDatabaseURL(raw string) (isLoopback bool, err error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false, err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "libsql", "https", "http", "wss", "ws":
+	default:
+		return false, fmt.Errorf("unsupported scheme %q (expected libsql://, https://, wss://, http://, or ws://)", u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" {
+		return false, errors.New("missing host")
+	}
+	if u.User != nil {
+		return false, errors.New("embedded credentials in database URL are not allowed; use encrypted TURSO_AUTH_TOKEN instead")
+	}
+	for k := range u.Query() {
+		lower := strings.ToLower(k)
+		if lower == "authtoken" || lower == "auth_token" || lower == "jwt" || lower == "token" {
+			return false, fmt.Errorf("query parameter %q in database URL is not allowed; use encrypted TURSO_AUTH_TOKEN instead", k)
+		}
+	}
+	host := strings.ToLower(u.Hostname())
+	isLoopback = (scheme == "http" || scheme == "ws") && (host == "127.0.0.1" || host == "localhost" || host == "::1")
+	return isLoopback, nil
 }
 
 func normalizeEmailProvider(raw string) (string, error) {

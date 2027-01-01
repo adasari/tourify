@@ -15,46 +15,120 @@ import (
 	"strings"
 	"time"
 
+	libsql "github.com/tursodatabase/libsql-client-go/libsql"
 	_ "modernc.org/sqlite"
 
 	"boat-tourism/internal/auth"
 	"boat-tourism/internal/model"
+	"boat-tourism/internal/secretbox"
+)
+
+const (
+	DriverLocal = "local"
+	DriverTurso = "turso"
 )
 
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
+type Options struct {
+	Driver         string
+	DBPath         string
+	DatabaseURL    string
+	AuthToken      string
+	SeedConfigPath string
+}
+
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	remote bool
 }
 
 func Open(dbPath, seedConfigPath string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
-		return nil, fmt.Errorf("create data dir: %w", err)
-	}
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	return OpenWithOptions(Options{
+		Driver:         DriverLocal,
+		DBPath:         dbPath,
+		SeedConfigPath: seedConfigPath,
+	})
+}
 
-	for _, pragma := range []string{
-		"PRAGMA journal_mode = WAL;",
-		"PRAGMA busy_timeout = 5000;",
-		"PRAGMA foreign_keys = ON;",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("apply %s: %w", pragma, err)
+func OpenWithOptions(opts Options) (*Store, error) {
+	driverName := strings.ToLower(strings.TrimSpace(opts.Driver))
+	if driverName == "" {
+		if strings.TrimSpace(opts.DatabaseURL) != "" {
+			driverName = DriverTurso
+		} else {
+			driverName = DriverLocal
 		}
 	}
 
-	s := &Store{db: db}
+	var (
+		db     *sql.DB
+		remote bool
+		err    error
+	)
+
+	switch driverName {
+	case DriverLocal, "sqlite", "sqlite3", "file":
+		if strings.TrimSpace(opts.DBPath) == "" {
+			return nil, errors.New("local sqlite requires DBPath")
+		}
+		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o755); err != nil {
+			return nil, fmt.Errorf("create data dir: %w", err)
+		}
+		db, err = sql.Open("sqlite", opts.DBPath)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
+		}
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+
+		for _, pragma := range []string{
+			"PRAGMA journal_mode = WAL;",
+			"PRAGMA busy_timeout = 5000;",
+			"PRAGMA foreign_keys = ON;",
+		} {
+			if _, err := db.Exec(pragma); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("apply %s: %w", pragma, err)
+			}
+		}
+
+	case DriverTurso, "libsql", "remote":
+		dbURL := strings.TrimSpace(opts.DatabaseURL)
+		if dbURL == "" {
+			return nil, errors.New("remote sqlite requires DatabaseURL")
+		}
+		connectorOpts := make([]libsql.Option, 0, 1)
+		if tok := strings.TrimSpace(opts.AuthToken); tok != "" {
+			connectorOpts = append(connectorOpts, libsql.WithAuthToken(tok))
+		}
+		connector, err := libsql.NewConnector(dbURL, connectorOpts...)
+		if err != nil {
+			return nil, fmt.Errorf("configure remote sqlite (%s): %w", secretbox.RedactURL(dbURL), err)
+		}
+		db = sql.OpenDB(connector)
+		db.SetMaxOpenConns(10)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxIdleTime(20 * time.Second)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("connect remote sqlite (%s): %w", secretbox.RedactURL(dbURL), err)
+		}
+		remote = true
+
+	default:
+		return nil, fmt.Errorf("unsupported sqlite driver %q", opts.Driver)
+	}
+
+	s := &Store{db: db, remote: remote}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err := s.seedIfEmpty(seedConfigPath); err != nil {
+	if err := s.seedIfEmpty(opts.SeedConfigPath); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -90,8 +164,8 @@ func bookingReference() string {
 }
 
 func (s *Store) migrate() error {
-	schema := `
-CREATE TABLE IF NOT EXISTS business_settings (
+	schemaStatements := []string{
+		`CREATE TABLE IF NOT EXISTS business_settings (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
 	demo INTEGER NOT NULL DEFAULT 1,
 	name TEXT NOT NULL,
@@ -113,9 +187,8 @@ CREATE TABLE IF NOT EXISTS business_settings (
 	features_json TEXT NOT NULL DEFAULT '{}',
 	sections_json TEXT NOT NULL DEFAULT '[]',
 	updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS photos (
+)`,
+		`CREATE TABLE IF NOT EXISTS photos (
 	id TEXT PRIMARY KEY,
 	src TEXT NOT NULL,
 	alt TEXT NOT NULL,
@@ -124,9 +197,8 @@ CREATE TABLE IF NOT EXISTS photos (
 	enabled INTEGER NOT NULL DEFAULT 1,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS testimonials (
+)`,
+		`CREATE TABLE IF NOT EXISTS testimonials (
 	id TEXT PRIMARY KEY,
 	quote TEXT NOT NULL,
 	author TEXT NOT NULL DEFAULT '',
@@ -136,9 +208,8 @@ CREATE TABLE IF NOT EXISTS testimonials (
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS packages (
+)`,
+		`CREATE TABLE IF NOT EXISTS packages (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	package_type TEXT NOT NULL DEFAULT 'sightseeing',
@@ -160,9 +231,8 @@ CREATE TABLE IF NOT EXISTS packages (
 	updated_at TEXT NOT NULL,
 	deleted_at TEXT NOT NULL DEFAULT '',
 	deleted_by TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS bookings (
+)`,
+		`CREATE TABLE IF NOT EXISTS bookings (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	reference TEXT NOT NULL UNIQUE,
 	customer_name TEXT NOT NULL,
@@ -177,13 +247,11 @@ CREATE TABLE IF NOT EXISTS bookings (
 	created_at TEXT NOT NULL,
 	deleted_at TEXT NOT NULL DEFAULT '',
 	deleted_by TEXT NOT NULL DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_bookings_travel_date ON bookings(travel_date);
-CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status);
-
-CREATE TABLE IF NOT EXISTS booking_activities (
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_bookings_travel_date ON bookings(travel_date)`,
+		`CREATE INDEX IF NOT EXISTS idx_bookings_status ON bookings(status)`,
+		`CREATE TABLE IF NOT EXISTS booking_activities (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
 	author TEXT NOT NULL DEFAULT '',
@@ -191,29 +259,27 @@ CREATE TABLE IF NOT EXISTS booking_activities (
 	new_status TEXT NOT NULL DEFAULT '',
 	note TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_booking_activities_booking_id ON booking_activities(booking_id, id DESC);
-
-CREATE TABLE IF NOT EXISTS admin_users (
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_booking_activities_booking_id ON booking_activities(booking_id, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS admin_users (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	username TEXT NOT NULL UNIQUE,
 	password_hash TEXT NOT NULL,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS admin_sessions (
+)`,
+		`CREATE TABLE IF NOT EXISTS admin_sessions (
 	token_hash TEXT PRIMARY KEY,
 	user_id INTEGER NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
 	created_at TEXT NOT NULL,
 	expires_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
-`
-	if _, err := s.db.Exec(schema); err != nil {
-		return err
+)`,
+		`CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at)`,
+	}
+	for _, stmt := range schemaStatements {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return err
+		}
 	}
 	if err := s.ensureBusinessSettingsColumns(); err != nil {
 		return err
@@ -475,8 +541,8 @@ func (s *Store) dropPackagesPhotoForeignKeyIfPresent() error {
 	}
 	defer tx.Rollback()
 
-	const rebuildSQL = `
-CREATE TABLE packages_soft_delete_migrated (
+	rebuildStatements := []string{
+		`CREATE TABLE packages_soft_delete_migrated (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	package_type TEXT NOT NULL DEFAULT 'sightseeing',
@@ -498,17 +564,19 @@ CREATE TABLE packages_soft_delete_migrated (
 	updated_at TEXT NOT NULL,
 	deleted_at TEXT NOT NULL DEFAULT '',
 	deleted_by TEXT NOT NULL DEFAULT ''
-);
-INSERT INTO packages_soft_delete_migrated
+)`,
+		`INSERT INTO packages_soft_delete_migrated
 	(id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at, deleted_at, deleted_by)
 SELECT
 	id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order, created_at, updated_at, deleted_at, deleted_by
-FROM packages;
-DROP TABLE packages;
-ALTER TABLE packages_soft_delete_migrated RENAME TO packages;
-`
-	if _, err := tx.ExecContext(ctx, rebuildSQL); err != nil {
-		return fmt.Errorf("migrate packages table for soft delete: %w", err)
+FROM packages`,
+		`DROP TABLE packages`,
+		`ALTER TABLE packages_soft_delete_migrated RENAME TO packages`,
+	}
+	for _, stmt := range rebuildStatements {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("migrate packages table for soft delete: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err

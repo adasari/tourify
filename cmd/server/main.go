@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -19,11 +20,20 @@ import (
 	"boat-tourism/internal/notifications"
 	"boat-tourism/internal/notifications/email"
 	"boat-tourism/internal/notifications/whatsapp"
+	"boat-tourism/internal/secretbox"
 	"boat-tourism/internal/server"
 	"boat-tourism/internal/store"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "secret" {
+		if err := runSecretCLI(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	rootDir, err := os.Getwd()
 	if err != nil {
 		log.Fatalf("resolve working directory: %v", err)
@@ -48,7 +58,13 @@ func main() {
 		degraded      bool
 	)
 
-	st, err := store.Open(dbPath, seedConfig)
+	st, err := store.OpenWithOptions(store.Options{
+		Driver:         serviceCfg.Storage.Driver,
+		DBPath:         dbPath,
+		DatabaseURL:    serviceCfg.Storage.DatabaseURL,
+		AuthToken:      serviceCfg.Storage.AuthToken,
+		SeedConfigPath: seedConfig,
+	})
 	if err != nil {
 		if !serviceCfg.Fallback.Enabled {
 			log.Fatalf("open sqlite store: %v", err)
@@ -152,7 +168,15 @@ func main() {
 	log.Printf("Boat tourism website: http://%s:%s", displayHost, serviceCfg.Server.Port)
 	if !degraded {
 		log.Printf("Admin dashboard:      http://%s:%s/admin (username: %s)", displayHost, serviceCfg.Server.Port, adminUser)
-		log.Printf("SQLite database:      %s", dbPath)
+		if serviceCfg.Storage.IsRemote() {
+			tokenStatus := "none"
+			if serviceCfg.Storage.AuthTokenSource != "" {
+				tokenStatus = fmt.Sprintf("encrypted via %s", serviceCfg.Storage.AuthTokenSource)
+			}
+			log.Printf("SQLite database:      remote Turso (%s, token: %s)", secretbox.RedactURL(serviceCfg.Storage.DatabaseURL), tokenStatus)
+		} else {
+			log.Printf("SQLite database:      local (%s)", dbPath)
+		}
 	} else {
 		log.Printf("SQLite database:      UNAVAILABLE (degraded read-only fallback mode)")
 	}
@@ -188,4 +212,70 @@ func main() {
 		log.Fatalf("server error: %v", err)
 	}
 	<-shutdownDone
+}
+
+func runSecretCLI(args []string) error {
+	usage := func() error {
+		return errors.New("usage:\n" +
+			"  server secret keygen                              Generate a random SECRET_ENCRYPTION_KEY\n" +
+			"  SECRET_ENCRYPTION_KEY=... server secret encrypt   Encrypt a secret read from stdin -> enc:v1:...\n" +
+			"  SECRET_ENCRYPTION_KEY=... server secret decrypt   Verify/decrypt an enc:v1:... value from stdin")
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
+	case "keygen":
+		key, err := secretbox.GenerateKey()
+		if err != nil {
+			return err
+		}
+		fmt.Println(key)
+		return nil
+
+	case "encrypt":
+		key := strings.TrimSpace(os.Getenv("SECRET_ENCRYPTION_KEY"))
+		if key == "" {
+			key = strings.TrimSpace(os.Getenv("TURSO_TOKEN_ENCRYPTION_KEY"))
+		}
+		if key == "" {
+			return errors.New("set SECRET_ENCRYPTION_KEY in the environment (generate one with: server secret keygen)")
+		}
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		plain := strings.TrimSpace(string(raw))
+		if plain == "" {
+			return errors.New("no secret provided on stdin (example: printf '%s' \"$TOKEN\" | SECRET_ENCRYPTION_KEY=... go run ./cmd/server secret encrypt)")
+		}
+		enc, err := secretbox.Encrypt(plain, key)
+		if err != nil {
+			return err
+		}
+		fmt.Println(enc)
+		return nil
+
+	case "decrypt":
+		key := strings.TrimSpace(os.Getenv("SECRET_ENCRYPTION_KEY"))
+		if key == "" {
+			key = strings.TrimSpace(os.Getenv("TURSO_TOKEN_ENCRYPTION_KEY"))
+		}
+		if key == "" {
+			return errors.New("set SECRET_ENCRYPTION_KEY in the environment")
+		}
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("read stdin: %w", err)
+		}
+		plain, err := secretbox.Decrypt(strings.TrimSpace(string(raw)), key)
+		if err != nil {
+			return err
+		}
+		fmt.Println(plain)
+		return nil
+
+	default:
+		return usage()
+	}
 }

@@ -3,8 +3,11 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"boat-tourism/internal/secretbox"
 )
 
 func envFromMap(m map[string]string) func(string) string {
@@ -105,34 +108,34 @@ func TestLoadServiceConfigFileAndEnvOverrides(t *testing.T) {
 
 	// Environment variables override file settings cleanly
 	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
-		"CACHE_ENABLED":         "true",
-		"CACHE_TTL":             "10m",
-		"CACHE_MAX_ENTRIES":     "256",
-		"FALLBACK_ENABLED":      "true",
-		"FALLBACK_FILE":         "alt-fallback.json",
-		"EMAIL_ENABLED":         "true",
-		"EMAIL_PROVIDER":        "gmail-api",
-		"EMAIL_FROM":            "river@gmail.com",
-		"EMAIL_TO":              "owner1@gmail.com,owner2@gmail.com",
-		"EMAIL_NOTIFY_CUSTOMER": "true",
-		"EMAIL_TIMEOUT":         "12s",
-		"EMAIL_API_KEY":         "re_test_key",
-		"GMAIL_CLIENT_ID":                "client-id",
-		"GMAIL_CLIENT_SECRET":            "client-secret",
-		"GMAIL_REFRESH_TOKEN":            "refresh-token",
-		"WHATSAPP_ENABLED":               "true",
-		"WHATSAPP_PROVIDER":              "meta-cloud",
-		"WHATSAPP_TO":                    "+919900112233,+919900112244",
-		"WHATSAPP_NOTIFY_CUSTOMER":       "true",
-		"WHATSAPP_TIMEOUT":               "10s",
-		"WHATSAPP_META_API_VERSION":      "v21.0",
-		"WHATSAPP_META_ACCESS_TOKEN":     "EAAG-secret",
-		"WHATSAPP_META_PHONE_NUMBER_ID":  "1234567890",
-		"WHATSAPP_TWILIO_ACCOUNT_SID":    "AC123",
-		"WHATSAPP_TWILIO_AUTH_TOKEN":     "tw-secret",
-		"WHATSAPP_TWILIO_FROM":           "+14155238886",
-		"PORT":                           "8081",
-		"DATA_DIR":                       "/tmp/boat-data",
+		"CACHE_ENABLED":                 "true",
+		"CACHE_TTL":                     "10m",
+		"CACHE_MAX_ENTRIES":             "256",
+		"FALLBACK_ENABLED":              "true",
+		"FALLBACK_FILE":                 "alt-fallback.json",
+		"EMAIL_ENABLED":                 "true",
+		"EMAIL_PROVIDER":                "gmail-api",
+		"EMAIL_FROM":                    "river@gmail.com",
+		"EMAIL_TO":                      "owner1@gmail.com,owner2@gmail.com",
+		"EMAIL_NOTIFY_CUSTOMER":         "true",
+		"EMAIL_TIMEOUT":                 "12s",
+		"EMAIL_API_KEY":                 "re_test_key",
+		"GMAIL_CLIENT_ID":               "client-id",
+		"GMAIL_CLIENT_SECRET":           "client-secret",
+		"GMAIL_REFRESH_TOKEN":           "refresh-token",
+		"WHATSAPP_ENABLED":              "true",
+		"WHATSAPP_PROVIDER":             "meta-cloud",
+		"WHATSAPP_TO":                   "+919900112233,+919900112244",
+		"WHATSAPP_NOTIFY_CUSTOMER":      "true",
+		"WHATSAPP_TIMEOUT":              "10s",
+		"WHATSAPP_META_API_VERSION":     "v21.0",
+		"WHATSAPP_META_ACCESS_TOKEN":    "EAAG-secret",
+		"WHATSAPP_META_PHONE_NUMBER_ID": "1234567890",
+		"WHATSAPP_TWILIO_ACCOUNT_SID":   "AC123",
+		"WHATSAPP_TWILIO_AUTH_TOKEN":    "tw-secret",
+		"WHATSAPP_TWILIO_FROM":          "+14155238886",
+		"PORT":                          "8081",
+		"DATA_DIR":                      "/tmp/boat-data",
 	}))
 	if err != nil {
 		t.Fatalf("LoadWithEnv with overrides: %v", err)
@@ -249,3 +252,190 @@ func TestLoadServiceConfigNestedNotificationsSection(t *testing.T) {
 	}
 }
 
+func TestLoadRemoteTursoStorageEncryptedFromEnvAndFile(t *testing.T) {
+	dir := t.TempDir()
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	rawToken := "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.test-turso-payload.test-sig"
+	encToken, err := secretbox.Encrypt(rawToken, key)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+
+	// 1. Env-only remote Turso config auto-enables turso driver and decrypts token
+	cfg, err := LoadWithEnv(dir, envFromMap(map[string]string{
+		"TURSO_DATABASE_URL":    "libsql://example-org.aws-ap-south-1.turso.io",
+		"TURSO_AUTH_TOKEN":      encToken,
+		"SECRET_ENCRYPTION_KEY": key,
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv remote env: %v", err)
+	}
+	if !cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverTurso {
+		t.Fatalf("expected turso driver, got %+v", cfg.Storage)
+	}
+	if cfg.Storage.DatabaseURL != "libsql://example-org.aws-ap-south-1.turso.io" {
+		t.Fatalf("unexpected DatabaseURL: %q", cfg.Storage.DatabaseURL)
+	}
+	if cfg.Storage.AuthToken != rawToken || cfg.Storage.AuthTokenSource != "TURSO_AUTH_TOKEN" {
+		t.Fatalf("expected decrypted token from TURSO_AUTH_TOKEN, got source=%q", cfg.Storage.AuthTokenSource)
+	}
+
+	// 2. service-config.json with encrypted token + SECRET_ENCRYPTION_KEY from env
+	fileContent := `{
+		"storage": {
+			"driver": "turso",
+			"databaseUrl": "libsql://from-file.aws-ap-south-1.turso.io",
+			"authTokenEncrypted": "` + encToken + `"
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, DefaultServiceConfigFile), []byte(fileContent), 0o600); err != nil {
+		t.Fatalf("write service-config.json: %v", err)
+	}
+	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
+		"SECRET_ENCRYPTION_KEY": key,
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv remote file: %v", err)
+	}
+	if !cfg.Storage.IsRemote() || cfg.Storage.DatabaseURL != "libsql://from-file.aws-ap-south-1.turso.io" ||
+		cfg.Storage.AuthToken != rawToken || cfg.Storage.AuthTokenSource != "service-config.json" {
+		t.Fatalf("unexpected remote file storage config: %+v", cfg.Storage)
+	}
+
+	// 3. Explicit DB_DRIVER=local overrides file databaseUrl back to local SQLite
+	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
+		"DB_DRIVER": "local",
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv DB_DRIVER=local override: %v", err)
+	}
+	if cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverLocal {
+		t.Fatalf("expected local driver override, got %+v", cfg.Storage)
+	}
+}
+
+func TestLoadRemoteTursoRejectsPlaintextTokensAndInvalidConfigs(t *testing.T) {
+	dir := t.TempDir()
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	otherKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey other: %v", err)
+	}
+	encToken, err := secretbox.Encrypt("real-secret-token", key)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+
+	badEnvs := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "plaintext TURSO_AUTH_TOKEN",
+			env: map[string]string{
+				"TURSO_DATABASE_URL":    "libsql://example.turso.io",
+				"TURSO_AUTH_TOKEN":      "eyJhbGciOiJFZERTQSJ9.plaintext.sig",
+				"SECRET_ENCRYPTION_KEY": key,
+			},
+			want: "must be encrypted",
+		},
+		{
+			name: "plaintext token embedded in URL query",
+			env: map[string]string{
+				"TURSO_DATABASE_URL":    "libsql://example.turso.io?authToken=eyJplaintext",
+				"TURSO_AUTH_TOKEN":      encToken,
+				"SECRET_ENCRYPTION_KEY": key,
+			},
+			want: "not allowed",
+		},
+		{
+			name: "credentials embedded in URL userinfo",
+			env: map[string]string{
+				"TURSO_DATABASE_URL":    "https://user:pass@example.turso.io",
+				"TURSO_AUTH_TOKEN":      encToken,
+				"SECRET_ENCRYPTION_KEY": key,
+			},
+			want: "embedded credentials",
+		},
+		{
+			name: "missing encryption key",
+			env: map[string]string{
+				"TURSO_DATABASE_URL": "libsql://example.turso.io",
+				"TURSO_AUTH_TOKEN":   encToken,
+			},
+			want: "SECRET_ENCRYPTION_KEY",
+		},
+		{
+			name: "wrong encryption key",
+			env: map[string]string{
+				"TURSO_DATABASE_URL":    "libsql://example.turso.io",
+				"TURSO_AUTH_TOKEN":      encToken,
+				"SECRET_ENCRYPTION_KEY": otherKey,
+			},
+			want: "decrypt",
+		},
+		{
+			name: "remote libsql URL missing auth token",
+			env: map[string]string{
+				"TURSO_DATABASE_URL": "libsql://example.turso.io",
+			},
+			want: "requires an encrypted auth token",
+		},
+		{
+			name: "turso driver without URL",
+			env: map[string]string{
+				"DB_DRIVER": "turso",
+			},
+			want: "requires storage.databaseUrl",
+		},
+		{
+			name: "invalid DB_DRIVER",
+			env: map[string]string{
+				"DB_DRIVER": "postgres",
+			},
+			want: "invalid DB_DRIVER",
+		},
+	}
+
+	for _, tc := range badEnvs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadWithEnv(dir, envFromMap(tc.env))
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %q", tc.want, err.Error())
+			}
+		})
+	}
+
+	// Plaintext token in service-config.json must be rejected
+	for _, field := range []string{"authToken", "authTokenEncrypted"} {
+		cfgDir := t.TempDir()
+		content := `{"storage":{"driver":"turso","databaseUrl":"libsql://example.turso.io","` + field + `":"eyJplain"}}`
+		if err := os.WriteFile(filepath.Join(cfgDir, DefaultServiceConfigFile), []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		if _, err := LoadWithEnv(cfgDir, envFromMap(map[string]string{"SECRET_ENCRYPTION_KEY": key})); err == nil || !strings.Contains(err.Error(), "must be encrypted") {
+			t.Fatalf("expected plaintext rejection for %s, got %v", field, err)
+		}
+	}
+
+	// Loopback http://127.0.0.1 is allowed without token for local sqld dev/tests
+	cfg, err := LoadWithEnv(dir, envFromMap(map[string]string{
+		"TURSO_DATABASE_URL": "http://127.0.0.1:8080",
+	}))
+	if err != nil {
+		t.Fatalf("expected loopback sqld without token to load, got %v", err)
+	}
+	if !cfg.Storage.IsRemote() || cfg.Storage.AuthToken != "" {
+		t.Fatalf("unexpected loopback config: %+v", cfg.Storage)
+	}
+}
