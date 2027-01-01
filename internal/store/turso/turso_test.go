@@ -1,4 +1,4 @@
-package store
+package turso
 
 import (
 	"database/sql"
@@ -11,8 +11,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	_ "modernc.org/sqlite"
+
+	"boat-tourism/internal/auth"
 	"boat-tourism/internal/model"
+	"boat-tourism/internal/secretbox"
+	"boat-tourism/internal/store"
 )
 
 type mockHranaValue struct {
@@ -205,20 +211,87 @@ func startMockTursoServer(t *testing.T, expectedToken string) *httptest.Server {
 	}))
 }
 
+func TestValidateProps(t *testing.T) {
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	otherKey, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey other: %v", err)
+	}
+	encTok, err := secretbox.Encrypt("turso-jwt-token", key)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+
+	if err := Validate(
+		WithDatabaseURL("libsql://example-org.aws-ap-south-1.turso.io"),
+		WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN"),
+		WithEncryptionKey(key),
+		WithPingTimeout(10*time.Second),
+		WithPool(8, 4, 30*time.Second),
+	); err != nil {
+		t.Fatalf("expected valid turso props, got %v", err)
+	}
+
+	// Loopback HTTP sqld allowed without auth token
+	if err := Validate(WithDatabaseURL("http://127.0.0.1:8080")); err != nil {
+		t.Fatalf("expected loopback sqld without token to validate, got %v", err)
+	}
+
+	badCases := []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{name: "missing url", opts: nil, want: "databaseUrl"},
+		{name: "plaintext token", opts: []Option{WithDatabaseURL("libsql://a.turso.io"), WithEncryptedAuthToken("eyJplain", "TURSO_AUTH_TOKEN"), WithEncryptionKey(key)}, want: "must be encrypted"},
+		{name: "missing key", opts: []Option{WithDatabaseURL("libsql://a.turso.io"), WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN")}, want: "SECRET_ENCRYPTION_KEY"},
+		{name: "wrong key", opts: []Option{WithDatabaseURL("libsql://a.turso.io"), WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN"), WithEncryptionKey(otherKey)}, want: "decrypt"},
+		{name: "remote missing token", opts: []Option{WithDatabaseURL("libsql://a.turso.io")}, want: "requires an encrypted auth token"},
+		{name: "query token forbidden", opts: []Option{WithDatabaseURL("libsql://a.turso.io?authToken=abc"), WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN"), WithEncryptionKey(key)}, want: "must not embed plaintext"},
+		{name: "userinfo forbidden", opts: []Option{WithDatabaseURL("https://user:pass@a.turso.io"), WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN"), WithEncryptionKey(key)}, want: "must not embed credentials"},
+		{name: "insecure remote http", opts: []Option{WithDatabaseURL("http://db.example.com"), WithEncryptedAuthToken(encTok, "TURSO_AUTH_TOKEN"), WithEncryptionKey(key)}, want: "insecure scheme"},
+		{name: "invalid pool", opts: []Option{WithDatabaseURL("http://127.0.0.1:8080"), WithPool(2, 5, -1)}, want: "maxIdleConns"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Validate(tc.opts...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate(%s): got %v, want substring %q", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenRemoteTursoStoreEndToEnd(t *testing.T) {
 	const expectedToken = "test-decrypted-turso-bearer-token"
 	srv := startMockTursoServer(t, expectedToken)
 	defer srv.Close()
 
-	seedPath := filepath.Join("..", "..", "site-config.json")
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	encValid, err := secretbox.Encrypt(expectedToken, key)
+	if err != nil {
+		t.Fatalf("Encrypt valid: %v", err)
+	}
+	encWrong, err := secretbox.Encrypt("wrong-secret-token-value", key)
+	if err != nil {
+		t.Fatalf("Encrypt wrong: %v", err)
+	}
+
+	seedPath := filepath.Join("..", "..", "..", "site-config.json")
 
 	// Wrong token must fail cleanly without leaking the token
-	_, err := OpenWithOptions(Options{
-		Driver:         DriverTurso,
-		DatabaseURL:    srv.URL,
-		AuthToken:      "wrong-secret-token-value",
-		SeedConfigPath: seedPath,
-	})
+	_, err = New(
+		WithDatabaseURL(srv.URL),
+		WithEncryptedAuthToken(encWrong, "TURSO_AUTH_TOKEN"),
+		WithEncryptionKey(key),
+		WithSeedConfigPath(seedPath),
+	)
 	if err == nil {
 		t.Fatalf("expected auth error with wrong remote token")
 	}
@@ -226,20 +299,20 @@ func TestOpenRemoteTursoStoreEndToEnd(t *testing.T) {
 		t.Fatalf("error message must not leak auth token: %v", err)
 	}
 
-	// Valid token runs full migrate, seed, admin auth, transactional booking update, pagination, and soft delete
-	st, err := OpenWithOptions(Options{
-		Driver:         DriverTurso,
-		DatabaseURL:    srv.URL,
-		AuthToken:      expectedToken,
-		SeedConfigPath: seedPath,
-	})
+	// Valid encrypted token runs full migrate, seed, auth service, booking update, pagination, and soft delete
+	st, err := New(
+		WithDatabaseURL(srv.URL),
+		WithEncryptedAuthToken(encValid, "TURSO_AUTH_TOKEN"),
+		WithEncryptionKey(key),
+		WithSeedConfigPath(seedPath),
+	)
 	if err != nil {
-		t.Fatalf("OpenWithOptions remote turso: %v", err)
+		t.Fatalf("turso.New remote: %v", err)
 	}
 	defer st.Close()
 
-	if !st.remote {
-		t.Fatalf("expected remote flag to be true")
+	if info := st.Info(); info.Driver != store.DriverTurso || !info.Remote {
+		t.Fatalf("unexpected store info: %+v", info)
 	}
 
 	cfg, err := st.GetPublicSiteConfig()
@@ -250,11 +323,12 @@ func TestOpenRemoteTursoStoreEndToEnd(t *testing.T) {
 		t.Fatalf("expected remote Turso DB to be seeded from site-config.json")
 	}
 
-	adminUser, _, err := st.EnsureAdminUser("admin", "RemotePass123!", true)
+	authSvc := auth.NewService(st)
+	adminUser, _, err := authSvc.EnsureAdminUser("admin", "RemotePass123!", true)
 	if err != nil || adminUser != "admin" {
 		t.Fatalf("EnsureAdminUser remote: user=%q err=%v", adminUser, err)
 	}
-	u, err := st.AuthenticateAdmin("admin", "RemotePass123!")
+	u, err := authSvc.AuthenticateAdmin("admin", "RemotePass123!")
 	if err != nil || u == nil {
 		t.Fatalf("AuthenticateAdmin remote: %v", err)
 	}

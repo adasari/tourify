@@ -21,13 +21,6 @@ const (
 )
 
 type BackingStore interface {
-	AuthenticateAdmin(username, password string) (*model.AdminUser, error)
-	ChangeAdminPassword(userID int64, currentPassword, newPassword string) error
-	CreateSession(userID int64) (string, error)
-	GetSessionUser(rawToken string) (*model.AdminUser, error)
-	DeleteSession(rawToken string) error
-	DeleteOtherSessions(userID int64, keepRawToken string) error
-
 	GetSettings() (*model.SiteSettings, error)
 	UpdateSettings(payload model.SettingsPayload) (*model.SiteSettings, error)
 
@@ -93,32 +86,6 @@ func NewCachedStore(base BackingStore, c Cache, ttl time.Duration) *CachedStore 
 
 func (s *CachedStore) Cache() Cache {
 	return s.cache
-}
-
-// Auth and session methods always bypass the cache so revocation and password changes apply immediately.
-
-func (s *CachedStore) AuthenticateAdmin(username, password string) (*model.AdminUser, error) {
-	return s.base.AuthenticateAdmin(username, password)
-}
-
-func (s *CachedStore) ChangeAdminPassword(userID int64, currentPassword, newPassword string) error {
-	return s.base.ChangeAdminPassword(userID, currentPassword, newPassword)
-}
-
-func (s *CachedStore) CreateSession(userID int64) (string, error) {
-	return s.base.CreateSession(userID)
-}
-
-func (s *CachedStore) GetSessionUser(rawToken string) (*model.AdminUser, error) {
-	return s.base.GetSessionUser(rawToken)
-}
-
-func (s *CachedStore) DeleteSession(rawToken string) error {
-	return s.base.DeleteSession(rawToken)
-}
-
-func (s *CachedStore) DeleteOtherSessions(userID int64, keepRawToken string) error {
-	return s.base.DeleteOtherSessions(userID, keepRawToken)
 }
 
 // Settings

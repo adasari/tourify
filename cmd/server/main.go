@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"boat-tourism/internal/auth"
 	"boat-tourism/internal/cache"
 	"boat-tourism/internal/config"
 	"boat-tourism/internal/model"
@@ -23,6 +24,7 @@ import (
 	"boat-tourism/internal/secretbox"
 	"boat-tourism/internal/server"
 	"boat-tourism/internal/store"
+	"boat-tourism/internal/store/factory"
 )
 
 func main() {
@@ -44,7 +46,6 @@ func main() {
 		log.Fatalf("load service config: %v", err)
 	}
 
-	dbPath := filepath.Join(serviceCfg.Storage.DataDir, "boat-tourism.sqlite")
 	uploadsDir := filepath.Join(serviceCfg.Storage.DataDir, "uploads")
 	seedConfig := serviceCfg.Fallback.File
 	if strings.TrimSpace(seedConfig) == "" {
@@ -53,27 +54,27 @@ func main() {
 
 	var (
 		repo          cache.BackingStore
+		authService   auth.AdminAuth = auth.NewService(nil)
+		storeInfo     store.Info
 		adminUser     string
 		generatedPass string
 		degraded      bool
 	)
 
-	st, err := store.OpenWithOptions(store.Options{
-		Driver:         serviceCfg.Storage.Driver,
-		DBPath:         dbPath,
-		DatabaseURL:    serviceCfg.Storage.DatabaseURL,
-		AuthToken:      serviceCfg.Storage.AuthToken,
-		SeedConfigPath: seedConfig,
-	})
+	st, err := factory.Open(serviceCfg.Storage.FactoryOptions(seedConfig)...)
 	if err != nil {
 		if !serviceCfg.Fallback.Enabled {
-			log.Fatalf("open sqlite store: %v", err)
+			log.Fatalf("open %s store: %v", serviceCfg.Storage.Driver, err)
 		}
 		degraded = true
-		log.Printf("WARN: open sqlite store failed (%v); starting in degraded fallback mode using %s", err, serviceCfg.Fallback.File)
+		log.Printf("WARN: open %s store failed (%v); starting in degraded fallback mode using %s", serviceCfg.Storage.Driver, err, serviceCfg.Fallback.File)
 	} else {
 		defer st.Close()
-		adminUser, generatedPass, err = st.EnsureAdminUser(
+		storeInfo = st.Info()
+		// Auth runs directly against the backing store (bypassing read caches so
+		// password updates and session revocations take effect immediately).
+		authService = auth.NewService(st)
+		adminUser, generatedPass, err = authService.EnsureAdminUser(
 			serviceCfg.AdminUsername,
 			serviceCfg.AdminPassword,
 			serviceCfg.IsProduction,
@@ -132,6 +133,7 @@ func main() {
 		RootDir:       rootDir,
 		UploadsDir:    uploadsDir,
 		Store:         repo,
+		Auth:          authService,
 		Notifications: dispatcher,
 	})
 	if err != nil {
@@ -168,17 +170,9 @@ func main() {
 	log.Printf("Boat tourism website: http://%s:%s", displayHost, serviceCfg.Server.Port)
 	if !degraded {
 		log.Printf("Admin dashboard:      http://%s:%s/admin (username: %s)", displayHost, serviceCfg.Server.Port, adminUser)
-		if serviceCfg.Storage.IsRemote() {
-			tokenStatus := "none"
-			if serviceCfg.Storage.AuthTokenSource != "" {
-				tokenStatus = fmt.Sprintf("encrypted via %s", serviceCfg.Storage.AuthTokenSource)
-			}
-			log.Printf("SQLite database:      remote Turso (%s, token: %s)", secretbox.RedactURL(serviceCfg.Storage.DatabaseURL), tokenStatus)
-		} else {
-			log.Printf("SQLite database:      local (%s)", dbPath)
-		}
+		log.Printf("Data store:           %s (%s, auth: %s)", storeInfo.Driver, storeInfo.Target, storeInfo.AuthSummary)
 	} else {
-		log.Printf("SQLite database:      UNAVAILABLE (degraded read-only fallback mode)")
+		log.Printf("Data store:           %s UNAVAILABLE (degraded read-only fallback mode)", serviceCfg.Storage.Driver)
 	}
 	if serviceCfg.Cache.Enabled && !degraded {
 		log.Printf("Backend cache:        enabled (ttl: %s, maxEntries: %d)", serviceCfg.Cache.TTL, serviceCfg.Cache.MaxEntries)

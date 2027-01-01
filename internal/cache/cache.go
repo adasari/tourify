@@ -53,13 +53,13 @@ func New(cfg Config) Cache {
 
 type NoopCache struct{}
 
-func (NoopCache) Get(string) (any, bool)            { return nil, false }
-func (NoopCache) Set(string, any, time.Duration)    {}
-func (NoopCache) Delete(...string)                  {}
-func (NoopCache) DeletePrefix(string)               {}
-func (NoopCache) Clear()                            {}
-func (NoopCache) Enabled() bool                     { return false }
-func (NoopCache) Stats() Stats                      { return Stats{} }
+func (NoopCache) Get(string) (any, bool)         { return nil, false }
+func (NoopCache) Set(string, any, time.Duration) {}
+func (NoopCache) Delete(...string)               {}
+func (NoopCache) DeletePrefix(string)            {}
+func (NoopCache) Clear()                         {}
+func (NoopCache) Enabled() bool                  { return false }
+func (NoopCache) Stats() Stats                   { return Stats{} }
 
 type entry struct {
 	value     any

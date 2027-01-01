@@ -16,9 +16,34 @@ func envFromMap(m map[string]string) func(string) string {
 
 func TestLoadDefaultsWithoutConfigFile(t *testing.T) {
 	dir := t.TempDir()
-	cfg, err := LoadWithEnv(dir, envFromMap(nil))
+
+	// Default storage driver is Turso, so loading without Turso credentials fails fast.
+	if def := Default(dir); def.Storage.Driver != StorageDriverTurso {
+		t.Fatalf("expected default storage driver %q, got %q", StorageDriverTurso, def.Storage.Driver)
+	}
+	if _, err := LoadWithEnv(dir, envFromMap(nil)); err == nil || !strings.Contains(err.Error(), "databaseUrl") {
+		t.Fatalf("expected default turso validation error without credentials, got: %v", err)
+	}
+
+	// Supplying encrypted Turso credentials activates default Turso driver cleanly without STORE_DRIVER.
+	key, err := secretbox.GenerateKey()
 	if err != nil {
-		t.Fatalf("LoadWithEnv: %v", err)
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	encToken, err := secretbox.Encrypt("default-turso-token", key)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	cfg, err := LoadWithEnv(dir, envFromMap(map[string]string{
+		"TURSO_DATABASE_URL":    "libsql://default-turso.aws-ap-south-1.turso.io",
+		"TURSO_AUTH_TOKEN":      encToken,
+		"SECRET_ENCRYPTION_KEY": key,
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv default turso: %v", err)
+	}
+	if cfg.Storage.Driver != StorageDriverTurso || !cfg.Storage.IsRemote() {
+		t.Fatalf("expected turso default driver, got %+v", cfg.Storage)
 	}
 	if !cfg.Cache.Enabled || cfg.Cache.TTL != 10*time.Minute || cfg.Cache.MaxEntries != DefaultCacheMaxEntries {
 		t.Fatalf("unexpected cache defaults: %+v", cfg.Cache)
@@ -39,13 +64,22 @@ func TestLoadDefaultsWithoutConfigFile(t *testing.T) {
 		cfg.WhatsApp.Timeout != 15*time.Second || cfg.WhatsApp.MetaAPIVersion != "v21.0" || cfg.WhatsApp.TemplateLanguage != "en" {
 		t.Fatalf("unexpected whatsapp defaults: %+v", cfg.WhatsApp)
 	}
+
+	// Explicit STORE_DRIVER=sqlite switches cleanly to local SQLite without Turso credentials.
+	sqliteCfg, err := LoadWithEnv(dir, envFromMap(map[string]string{"STORE_DRIVER": "sqlite"}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv STORE_DRIVER=sqlite: %v", err)
+	}
+	if sqliteCfg.Storage.Driver != StorageDriverSQLite || sqliteCfg.Storage.IsRemote() {
+		t.Fatalf("expected sqlite driver, got %+v", sqliteCfg.Storage)
+	}
 }
 
 func TestLoadServiceConfigFileAndEnvOverrides(t *testing.T) {
 	dir := t.TempDir()
 	content := `{
 		"server": { "host": "0.0.0.0", "port": "9090" },
-		"storage": { "dataDir": "custom-data" },
+		"storage": { "driver": "sqlite", "dataDir": "custom-data" },
 		"cache": { "enabled": false, "ttl": "5m", "maxEntries": 128 },
 		"fallback": { "enabled": false, "file": "custom-default.json" },
 		"email": {
@@ -172,20 +206,20 @@ func TestLoadRejectsInvalidConfig(t *testing.T) {
 		t.Fatalf("expected error for missing explicit SERVICE_CONFIG")
 	}
 
-	// Invalid CACHE_ENABLED / CACHE_TTL / FALLBACK_ENABLED / EMAIL_*
+	// Invalid CACHE_ENABLED / CACHE_TTL / FALLBACK_ENABLED / EMAIL_* / WHATSAPP_*
 	for _, env := range []map[string]string{
-		{"CACHE_ENABLED": "maybe"},
-		{"FALLBACK_ENABLED": "nope"},
-		{"CACHE_TTL": "0s"},
-		{"CACHE_TTL": "not-a-duration"},
-		{"EMAIL_ENABLED": "not-a-bool"},
-		{"EMAIL_PROVIDER": "unknown-provider"},
-		{"EMAIL_NOTIFY_CUSTOMER": "sometimes"},
-		{"EMAIL_TIMEOUT": "-5s"},
-		{"WHATSAPP_ENABLED": "sure"},
-		{"WHATSAPP_PROVIDER": "signal"},
-		{"WHATSAPP_NOTIFY_CUSTOMER": "maybe"},
-		{"WHATSAPP_TIMEOUT": "0s"},
+		{"STORE_DRIVER": "sqlite", "CACHE_ENABLED": "maybe"},
+		{"STORE_DRIVER": "sqlite", "FALLBACK_ENABLED": "nope"},
+		{"STORE_DRIVER": "sqlite", "CACHE_TTL": "0s"},
+		{"STORE_DRIVER": "sqlite", "CACHE_TTL": "not-a-duration"},
+		{"STORE_DRIVER": "sqlite", "EMAIL_ENABLED": "not-a-bool"},
+		{"STORE_DRIVER": "sqlite", "EMAIL_PROVIDER": "unknown-provider"},
+		{"STORE_DRIVER": "sqlite", "EMAIL_NOTIFY_CUSTOMER": "sometimes"},
+		{"STORE_DRIVER": "sqlite", "EMAIL_TIMEOUT": "-5s"},
+		{"STORE_DRIVER": "sqlite", "WHATSAPP_ENABLED": "sure"},
+		{"STORE_DRIVER": "sqlite", "WHATSAPP_PROVIDER": "signal"},
+		{"STORE_DRIVER": "sqlite", "WHATSAPP_NOTIFY_CUSTOMER": "maybe"},
+		{"STORE_DRIVER": "sqlite", "WHATSAPP_TIMEOUT": "0s"},
 	} {
 		if _, err := LoadWithEnv(dir, envFromMap(env)); err == nil {
 			t.Fatalf("expected error for invalid env %v", env)
@@ -198,9 +232,24 @@ func TestRepoServiceConfigFileIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abs root: %v", err)
 	}
-	cfg, err := LoadWithEnv(rootDir, envFromMap(nil))
+	key, err := secretbox.GenerateKey()
 	if err != nil {
-		t.Fatalf("load repo service-config.json: %v", err)
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	encToken, err := secretbox.Encrypt("repo-test-turso-token", key)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	cfg, err := LoadWithEnv(rootDir, envFromMap(map[string]string{
+		"TURSO_DATABASE_URL":    "libsql://repo-check.aws-ap-south-1.turso.io",
+		"TURSO_AUTH_TOKEN":      encToken,
+		"SECRET_ENCRYPTION_KEY": key,
+	}))
+	if err != nil {
+		t.Fatalf("load repo service-config.json with turso env: %v", err)
+	}
+	if cfg.Storage.Driver != StorageDriverTurso {
+		t.Fatalf("expected repo service-config.json default driver %q, got %q", StorageDriverTurso, cfg.Storage.Driver)
 	}
 	if !cfg.Cache.Enabled || cfg.Cache.TTL != 10*time.Minute {
 		t.Fatalf("expected repo service-config.json to enable 10m cache, got %+v", cfg.Cache)
@@ -214,11 +263,18 @@ func TestRepoServiceConfigFileIsValid(t *testing.T) {
 	if cfg.WhatsApp.Enabled || cfg.WhatsApp.Provider != WhatsAppProviderMeta || !cfg.WhatsApp.NotifyCustomer {
 		t.Fatalf("unexpected repo whatsapp config: %+v", cfg.WhatsApp)
 	}
+
+	// Switching repo config to local SQLite via env override also works cleanly.
+	sqliteCfg, err := LoadWithEnv(rootDir, envFromMap(map[string]string{"STORE_DRIVER": "sqlite"}))
+	if err != nil || sqliteCfg.Storage.Driver != StorageDriverSQLite {
+		t.Fatalf("expected STORE_DRIVER=sqlite override to work, got driver=%q err=%v", sqliteCfg.Storage.Driver, err)
+	}
 }
 
 func TestLoadServiceConfigNestedNotificationsSection(t *testing.T) {
 	dir := t.TempDir()
 	content := `{
+		"storage": { "driver": "sqlite" },
 		"notifications": {
 			"email": {
 				"enabled": true,
@@ -264,7 +320,7 @@ func TestLoadRemoteTursoStorageEncryptedFromEnvAndFile(t *testing.T) {
 		t.Fatalf("Encrypt: %v", err)
 	}
 
-	// 1. Env-only remote Turso config auto-enables turso driver and decrypts token
+	// 1. Env-only remote Turso config auto-enables turso driver and validates encrypted token
 	cfg, err := LoadWithEnv(dir, envFromMap(map[string]string{
 		"TURSO_DATABASE_URL":    "libsql://example-org.aws-ap-south-1.turso.io",
 		"TURSO_AUTH_TOKEN":      encToken,
@@ -276,19 +332,21 @@ func TestLoadRemoteTursoStorageEncryptedFromEnvAndFile(t *testing.T) {
 	if !cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverTurso {
 		t.Fatalf("expected turso driver, got %+v", cfg.Storage)
 	}
-	if cfg.Storage.DatabaseURL != "libsql://example-org.aws-ap-south-1.turso.io" {
-		t.Fatalf("unexpected DatabaseURL: %q", cfg.Storage.DatabaseURL)
+	if cfg.Storage.Turso.DatabaseURL != "libsql://example-org.aws-ap-south-1.turso.io" {
+		t.Fatalf("unexpected DatabaseURL: %q", cfg.Storage.Turso.DatabaseURL)
 	}
-	if cfg.Storage.AuthToken != rawToken || cfg.Storage.AuthTokenSource != "TURSO_AUTH_TOKEN" {
-		t.Fatalf("expected decrypted token from TURSO_AUTH_TOKEN, got source=%q", cfg.Storage.AuthTokenSource)
+	if cfg.Storage.Turso.EncryptedAuthToken != encToken || cfg.Storage.Turso.AuthTokenSource != "TURSO_AUTH_TOKEN" {
+		t.Fatalf("expected encrypted token from TURSO_AUTH_TOKEN, got source=%q", cfg.Storage.Turso.AuthTokenSource)
 	}
 
-	// 2. service-config.json with encrypted token + SECRET_ENCRYPTION_KEY from env
+	// 2. service-config.json with nested storage.turso encrypted token + SECRET_ENCRYPTION_KEY from env
 	fileContent := `{
 		"storage": {
 			"driver": "turso",
-			"databaseUrl": "libsql://from-file.aws-ap-south-1.turso.io",
-			"authTokenEncrypted": "` + encToken + `"
+			"turso": {
+				"databaseUrl": "libsql://from-file.aws-ap-south-1.turso.io",
+				"authTokenEncrypted": "` + encToken + `"
+			}
 		}
 	}`
 	if err := os.WriteFile(filepath.Join(dir, DefaultServiceConfigFile), []byte(fileContent), 0o600); err != nil {
@@ -300,20 +358,41 @@ func TestLoadRemoteTursoStorageEncryptedFromEnvAndFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWithEnv remote file: %v", err)
 	}
-	if !cfg.Storage.IsRemote() || cfg.Storage.DatabaseURL != "libsql://from-file.aws-ap-south-1.turso.io" ||
-		cfg.Storage.AuthToken != rawToken || cfg.Storage.AuthTokenSource != "service-config.json" {
+	if !cfg.Storage.IsRemote() || cfg.Storage.Turso.DatabaseURL != "libsql://from-file.aws-ap-south-1.turso.io" ||
+		cfg.Storage.Turso.EncryptedAuthToken != encToken || cfg.Storage.Turso.AuthTokenSource != "service-config.json" {
 		t.Fatalf("unexpected remote file storage config: %+v", cfg.Storage)
 	}
 
-	// 3. Explicit DB_DRIVER=local overrides file databaseUrl back to local SQLite
+	// 2b. Legacy flat storage.databaseUrl + storage.authTokenEncrypted stays backwards-compatible
+	flatContent := `{
+		"storage": {
+			"driver": "turso",
+			"databaseUrl": "libsql://legacy-flat.aws-ap-south-1.turso.io",
+			"authTokenEncrypted": "` + encToken + `"
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, DefaultServiceConfigFile), []byte(flatContent), 0o600); err != nil {
+		t.Fatalf("write flat service-config.json: %v", err)
+	}
+	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
+		"SECRET_ENCRYPTION_KEY": key,
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv legacy flat file: %v", err)
+	}
+	if cfg.Storage.Turso.DatabaseURL != "libsql://legacy-flat.aws-ap-south-1.turso.io" {
+		t.Fatalf("legacy flat databaseUrl not loaded: %+v", cfg.Storage.Turso)
+	}
+
+	// 3. Explicit DB_DRIVER=local / STORE_DRIVER=sqlite overrides file turso driver back to local SQLite
 	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
 		"DB_DRIVER": "local",
 	}))
 	if err != nil {
 		t.Fatalf("LoadWithEnv DB_DRIVER=local override: %v", err)
 	}
-	if cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverLocal {
-		t.Fatalf("expected local driver override, got %+v", cfg.Storage)
+	if cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverSQLite {
+		t.Fatalf("expected sqlite driver override, got %+v", cfg.Storage)
 	}
 }
 
@@ -353,7 +432,7 @@ func TestLoadRemoteTursoRejectsPlaintextTokensAndInvalidConfigs(t *testing.T) {
 				"TURSO_AUTH_TOKEN":      encToken,
 				"SECRET_ENCRYPTION_KEY": key,
 			},
-			want: "not allowed",
+			want: "must not embed plaintext",
 		},
 		{
 			name: "credentials embedded in URL userinfo",
@@ -362,7 +441,7 @@ func TestLoadRemoteTursoRejectsPlaintextTokensAndInvalidConfigs(t *testing.T) {
 				"TURSO_AUTH_TOKEN":      encToken,
 				"SECRET_ENCRYPTION_KEY": key,
 			},
-			want: "embedded credentials",
+			want: "must not embed credentials",
 		},
 		{
 			name: "missing encryption key",
@@ -393,14 +472,14 @@ func TestLoadRemoteTursoRejectsPlaintextTokensAndInvalidConfigs(t *testing.T) {
 			env: map[string]string{
 				"DB_DRIVER": "turso",
 			},
-			want: "requires storage.databaseUrl",
+			want: "requires storage.turso.databaseUrl",
 		},
 		{
 			name: "invalid DB_DRIVER",
 			env: map[string]string{
 				"DB_DRIVER": "postgres",
 			},
-			want: "invalid DB_DRIVER",
+			want: "unknown store driver",
 		},
 	}
 
@@ -435,7 +514,61 @@ func TestLoadRemoteTursoRejectsPlaintextTokensAndInvalidConfigs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected loopback sqld without token to load, got %v", err)
 	}
-	if !cfg.Storage.IsRemote() || cfg.Storage.AuthToken != "" {
+	if !cfg.Storage.IsRemote() || cfg.Storage.Turso.EncryptedAuthToken != "" {
 		t.Fatalf("unexpected loopback config: %+v", cfg.Storage)
+	}
+}
+
+func TestLoadFirestoreStorageConfigAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	key, err := secretbox.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	encCreds, err := secretbox.Encrypt(`{"accessToken":"ya29.test-token"}`, key)
+	if err != nil {
+		t.Fatalf("Encrypt creds: %v", err)
+	}
+
+	// 1. Env selection via STORE_DRIVER=google-firehose + encrypted credentials
+	cfg, err := LoadWithEnv(dir, envFromMap(map[string]string{
+		"STORE_DRIVER":                "google-firehose",
+		"FIRESTORE_PROJECT_ID":        "tourify-prod-123",
+		"FIRESTORE_DATABASE_ID":       "(default)",
+		"FIRESTORE_COLLECTION_PREFIX": "village_",
+		"FIRESTORE_CREDENTIALS":       encCreds,
+		"SECRET_ENCRYPTION_KEY":       key,
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv firestore env: %v", err)
+	}
+	if !cfg.Storage.IsRemote() || cfg.Storage.Driver != StorageDriverFirestore {
+		t.Fatalf("expected firestore driver, got %+v", cfg.Storage)
+	}
+	if cfg.Storage.Firestore.ProjectID != "tourify-prod-123" || cfg.Storage.Firestore.CollectionPrefix != "village_" {
+		t.Fatalf("unexpected firestore config: %+v", cfg.Storage.Firestore)
+	}
+
+	// 2. Emulator loopback endpoint works without credentials
+	cfg, err = LoadWithEnv(dir, envFromMap(map[string]string{
+		"STORE_DRIVER":         "firestore",
+		"FIRESTORE_PROJECT_ID": "demo-tourify",
+		"FIRESTORE_ENDPOINT":   "http://127.0.0.1:8080",
+	}))
+	if err != nil {
+		t.Fatalf("LoadWithEnv firestore emulator: %v", err)
+	}
+	if cfg.Storage.Driver != StorageDriverFirestore || cfg.Storage.Firestore.Endpoint != "http://127.0.0.1:8080" {
+		t.Fatalf("unexpected emulator firestore config: %+v", cfg.Storage.Firestore)
+	}
+
+	// 3. Plaintext credentials rejected
+	if _, err := LoadWithEnv(dir, envFromMap(map[string]string{
+		"STORE_DRIVER":          "firestore",
+		"FIRESTORE_PROJECT_ID":  "tourify-prod-123",
+		"FIRESTORE_CREDENTIALS": `{"accessToken":"ya29.plaintext"}`,
+		"SECRET_ENCRYPTION_KEY": key,
+	})); err == nil || !strings.Contains(err.Error(), "must be encrypted") {
+		t.Fatalf("expected plaintext firestore credentials rejection, got %v", err)
 	}
 }

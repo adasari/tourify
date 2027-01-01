@@ -54,31 +54,6 @@ func (s *countingStore) count(name string) int {
 	return s.calls[name]
 }
 
-func (s *countingStore) AuthenticateAdmin(u, p string) (*model.AdminUser, error) {
-	s.inc("AuthenticateAdmin")
-	return &model.AdminUser{ID: 1, Username: u}, nil
-}
-func (s *countingStore) ChangeAdminPassword(int64, string, string) error {
-	s.inc("ChangeAdminPassword")
-	return nil
-}
-func (s *countingStore) CreateSession(int64) (string, error) {
-	s.inc("CreateSession")
-	return "tok", nil
-}
-func (s *countingStore) GetSessionUser(string) (*model.AdminUser, error) {
-	s.inc("GetSessionUser")
-	return &model.AdminUser{ID: 1, Username: "admin"}, nil
-}
-func (s *countingStore) DeleteSession(string) error {
-	s.inc("DeleteSession")
-	return nil
-}
-func (s *countingStore) DeleteOtherSessions(int64, string) error {
-	s.inc("DeleteOtherSessions")
-	return nil
-}
-
 func (s *countingStore) GetSettings() (*model.SiteSettings, error) {
 	s.inc("GetSettings")
 	return &model.SiteSettings{
@@ -350,13 +325,6 @@ func TestCachedStoreReducesDBCallsExpiresAfterTTLAndInvalidatesOnWrite(t *testin
 	bookings, _ := cs.ListBookings("30d", "all")
 	if len(bookings) != 2 || base.count("ListBookings") != 2 {
 		t.Fatalf("expected bookings list invalidation after CreateBooking")
-	}
-
-	// Auth/session calls ALWAYS bypass cache
-	_, _ = cs.GetSessionUser("tok")
-	_, _ = cs.GetSessionUser("tok")
-	if base.count("GetSessionUser") != 2 {
-		t.Fatalf("session checks must never be cached, got %d DB calls", base.count("GetSessionUser"))
 	}
 }
 

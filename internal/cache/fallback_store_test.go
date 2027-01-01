@@ -204,7 +204,7 @@ func TestFallbackDisabledAndNilStoreDegradedMode(t *testing.T) {
 	if _, err := degraded.CreateBooking(model.BookingInput{CustomerName: "Test"}); !errors.Is(err, model.ErrStoreUnavailable) {
 		t.Fatalf("expected ErrStoreUnavailable on degraded CreateBooking, got %v", err)
 	}
-	if _, err := degraded.AuthenticateAdmin("admin", "pass"); !errors.Is(err, model.ErrStoreUnavailable) {
-		t.Fatalf("expected ErrStoreUnavailable on degraded AuthenticateAdmin, got %v", err)
+	if _, err := degraded.UpdateSettings(model.SettingsPayload{Business: model.Business{Name: "Test"}}); !errors.Is(err, model.ErrStoreUnavailable) {
+		t.Fatalf("expected ErrStoreUnavailable on degraded UpdateSettings, got %v", err)
 	}
 }

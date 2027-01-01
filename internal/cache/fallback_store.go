@@ -385,49 +385,7 @@ func (s *FallbackStore) ListTestimonials(activeOnly bool) ([]model.Testimonial, 
 	return s.defaultTestimonials(activeOnly), nil
 }
 
-// Auth, sessions, mutations, and live bookings never fabricate fallback data.
-
-func (s *FallbackStore) AuthenticateAdmin(username, password string) (*model.AdminUser, error) {
-	if s.next == nil {
-		return nil, model.ErrStoreUnavailable
-	}
-	return s.next.AuthenticateAdmin(username, password)
-}
-
-func (s *FallbackStore) ChangeAdminPassword(userID int64, currentPassword, newPassword string) error {
-	if s.next == nil {
-		return model.ErrStoreUnavailable
-	}
-	return s.next.ChangeAdminPassword(userID, currentPassword, newPassword)
-}
-
-func (s *FallbackStore) CreateSession(userID int64) (string, error) {
-	if s.next == nil {
-		return "", model.ErrStoreUnavailable
-	}
-	return s.next.CreateSession(userID)
-}
-
-func (s *FallbackStore) GetSessionUser(rawToken string) (*model.AdminUser, error) {
-	if s.next == nil {
-		return nil, model.ErrStoreUnavailable
-	}
-	return s.next.GetSessionUser(rawToken)
-}
-
-func (s *FallbackStore) DeleteSession(rawToken string) error {
-	if s.next == nil {
-		return model.ErrStoreUnavailable
-	}
-	return s.next.DeleteSession(rawToken)
-}
-
-func (s *FallbackStore) DeleteOtherSessions(userID int64, keepRawToken string) error {
-	if s.next == nil {
-		return model.ErrStoreUnavailable
-	}
-	return s.next.DeleteOtherSessions(userID, keepRawToken)
-}
+// Mutations and live bookings never fabricate fallback data.
 
 func (s *FallbackStore) UpdateSettings(payload model.SettingsPayload) (*model.SiteSettings, error) {
 	if s.next == nil {

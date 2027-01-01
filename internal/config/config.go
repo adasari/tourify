@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,13 +11,18 @@ import (
 	"time"
 
 	"boat-tourism/internal/secretbox"
+	"boat-tourism/internal/store"
+	"boat-tourism/internal/store/factory"
+	"boat-tourism/internal/store/firestore"
+	"boat-tourism/internal/store/sqlite"
+	"boat-tourism/internal/store/turso"
 )
 
 const (
 	DefaultServiceConfigFile        = "service-config.json"
 	DefaultPort                     = "4173"
 	DefaultDataDir                  = "data"
-	DefaultStorageDriver            = "local"
+	DefaultStorageDriver            = store.DefaultDriver
 	DefaultCacheEnabled             = true
 	DefaultCacheTTL                 = 10 * time.Minute
 	DefaultCacheMaxEntries          = 512
@@ -37,8 +41,10 @@ const (
 )
 
 const (
-	StorageDriverLocal = "local"
-	StorageDriverTurso = "turso"
+	StorageDriverSQLite    = store.DriverSQLite
+	StorageDriverLocal     = store.DriverSQLite
+	StorageDriverTurso     = store.DriverTurso
+	StorageDriverFirestore = store.DriverFirestore
 
 	EmailProviderResend   = "resend"
 	EmailProviderBrevo    = "brevo"
@@ -53,16 +59,93 @@ type ServerConfig struct {
 	Port string
 }
 
+type SQLiteStorageConfig struct {
+	DataDir      string
+	FileName     string
+	JournalMode  string
+	BusyTimeout  time.Duration
+	ForeignKeys  bool
+	MaxOpenConns int
+}
+
+type TursoStorageConfig struct {
+	DatabaseURL        string
+	EncryptedAuthToken string
+	AuthTokenSource    string
+	PingTimeout        time.Duration
+	MaxOpenConns       int
+	MaxIdleConns       int
+	ConnMaxIdleTime    time.Duration
+}
+
+type FirestoreStorageConfig struct {
+	ProjectID            string
+	DatabaseID           string
+	CollectionPrefix     string
+	Endpoint             string
+	EncryptedCredentials string
+	CredentialsSource    string
+	Timeout              time.Duration
+}
+
 type StorageConfig struct {
-	Driver          string
-	DataDir         string
-	DatabaseURL     string
-	AuthToken       string
-	AuthTokenSource string
+	Driver        string
+	DataDir       string
+	EncryptionKey string
+
+	SQLite    SQLiteStorageConfig
+	Turso     TursoStorageConfig
+	Firestore FirestoreStorageConfig
 }
 
 func (s StorageConfig) IsRemote() bool {
-	return s.Driver == StorageDriverTurso
+	return s.Driver == StorageDriverTurso || s.Driver == StorageDriverFirestore
+}
+
+// FactoryOptions builds the functional options passed to internal/store/factory
+// for both validation and store instantiation.
+func (s StorageConfig) FactoryOptions(seedConfigPath string) []factory.Option {
+	sqliteDataDir := s.SQLite.DataDir
+	if sqliteDataDir == "" {
+		sqliteDataDir = s.DataDir
+	}
+	sqliteOpts := []sqlite.Option{
+		sqlite.WithDataDir(sqliteDataDir),
+		sqlite.WithFileName(s.SQLite.FileName),
+		sqlite.WithJournalMode(s.SQLite.JournalMode),
+		sqlite.WithBusyTimeout(s.SQLite.BusyTimeout),
+		sqlite.WithForeignKeys(s.SQLite.ForeignKeys),
+		sqlite.WithMaxOpenConns(s.SQLite.MaxOpenConns),
+	}
+
+	tursoOpts := []turso.Option{
+		turso.WithDatabaseURL(s.Turso.DatabaseURL),
+		turso.WithEncryptedAuthToken(s.Turso.EncryptedAuthToken, s.Turso.AuthTokenSource),
+		turso.WithEncryptionKey(s.EncryptionKey),
+		turso.WithPingTimeout(s.Turso.PingTimeout),
+		turso.WithPool(s.Turso.MaxOpenConns, s.Turso.MaxIdleConns, s.Turso.ConnMaxIdleTime),
+	}
+
+	firestoreOpts := []firestore.Option{
+		firestore.WithProjectID(s.Firestore.ProjectID),
+		firestore.WithDatabaseID(s.Firestore.DatabaseID),
+		firestore.WithCollectionPrefix(s.Firestore.CollectionPrefix),
+		firestore.WithEndpoint(s.Firestore.Endpoint),
+		firestore.WithEncryptedCredentials(s.Firestore.EncryptedCredentials, s.Firestore.CredentialsSource),
+		firestore.WithEncryptionKey(s.EncryptionKey),
+		firestore.WithTimeout(s.Firestore.Timeout),
+	}
+
+	opts := []factory.Option{
+		factory.WithDriver(s.Driver),
+		factory.WithSQLiteOptions(sqliteOpts...),
+		factory.WithTursoOptions(tursoOpts...),
+		factory.WithFirestoreOptions(firestoreOpts...),
+	}
+	if strings.TrimSpace(seedConfigPath) != "" {
+		opts = append(opts, factory.WithSeedConfigPath(seedConfigPath))
+	}
+	return opts
 }
 
 type CacheConfig struct {
@@ -140,11 +223,47 @@ type fileServerConfig struct {
 }
 
 type fileStorageConfig struct {
-	Driver             string `json:"driver"`
-	DataDir            string `json:"dataDir"`
+	Driver  string `json:"driver"`
+	DataDir string `json:"dataDir"`
+
+	SQLite    *fileSQLiteStorageConfig    `json:"sqlite"`
+	Turso     *fileTursoStorageConfig     `json:"turso"`
+	Firestore *fileFirestoreStorageConfig `json:"firestore"`
+
+	// Legacy flat Turso fields remain accepted for backwards compatibility.
 	DatabaseURL        string `json:"databaseUrl"`
 	AuthTokenEncrypted string `json:"authTokenEncrypted"`
 	AuthToken          string `json:"authToken"`
+}
+
+type fileSQLiteStorageConfig struct {
+	DataDir      string `json:"dataDir"`
+	FileName     string `json:"fileName"`
+	JournalMode  string `json:"journalMode"`
+	BusyTimeout  string `json:"busyTimeout"`
+	ForeignKeys  *bool  `json:"foreignKeys"`
+	MaxOpenConns *int   `json:"maxOpenConns"`
+}
+
+type fileTursoStorageConfig struct {
+	DatabaseURL        string `json:"databaseUrl"`
+	AuthTokenEncrypted string `json:"authTokenEncrypted"`
+	AuthToken          string `json:"authToken"`
+	PingTimeout        string `json:"pingTimeout"`
+	MaxOpenConns       *int   `json:"maxOpenConns"`
+	MaxIdleConns       *int   `json:"maxIdleConns"`
+	ConnMaxIdleTime    string `json:"connMaxIdleTime"`
+	ConnMaxLifetime    string `json:"connMaxLifetime"`
+}
+
+type fileFirestoreStorageConfig struct {
+	ProjectID            string `json:"projectId"`
+	DatabaseID           string `json:"databaseId"`
+	CollectionPrefix     string `json:"collectionPrefix"`
+	Endpoint             string `json:"endpoint"`
+	CredentialsEncrypted string `json:"credentialsEncrypted"`
+	Credentials          string `json:"credentials"`
+	Timeout              string `json:"timeout"`
 }
 
 type fileCacheConfig struct {
@@ -179,6 +298,7 @@ type fileWhatsAppConfig struct {
 }
 
 func Default(rootDir string) ServiceConfig {
+	dataDir := filepath.Join(rootDir, DefaultDataDir)
 	return ServiceConfig{
 		Server: ServerConfig{
 			Host: "127.0.0.1",
@@ -186,7 +306,25 @@ func Default(rootDir string) ServiceConfig {
 		},
 		Storage: StorageConfig{
 			Driver:  DefaultStorageDriver,
-			DataDir: filepath.Join(rootDir, DefaultDataDir),
+			DataDir: dataDir,
+			SQLite: SQLiteStorageConfig{
+				DataDir:      dataDir,
+				FileName:     sqlite.DefaultFileName,
+				JournalMode:  sqlite.DefaultJournalMode,
+				BusyTimeout:  sqlite.DefaultBusyTimeout,
+				ForeignKeys:  true,
+				MaxOpenConns: sqlite.DefaultMaxOpenConns,
+			},
+			Turso: TursoStorageConfig{
+				PingTimeout:     turso.DefaultPingTimeout,
+				MaxOpenConns:    turso.DefaultMaxOpenConns,
+				MaxIdleConns:    turso.DefaultMaxIdleConns,
+				ConnMaxIdleTime: turso.DefaultConnMaxIdleTime,
+			},
+			Firestore: FirestoreStorageConfig{
+				DatabaseID: firestore.DefaultDatabaseID,
+				Timeout:    firestore.DefaultTimeout,
+			},
 		},
 		Cache: CacheConfig{
 			Enabled:    DefaultCacheEnabled,
@@ -239,8 +377,6 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 
 	hostConfigured := false
 	storageDriverExplicit := false
-	rawStorageToken := ""
-	rawStorageTokenSource := ""
 
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -265,7 +401,7 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 		}
 		if fc.Storage != nil {
 			if drv := strings.TrimSpace(fc.Storage.Driver); drv != "" {
-				normalized, err := normalizeStorageDriver(drv)
+				normalized, err := store.NormalizeDriver(drv)
 				if err != nil {
 					return ServiceConfig{}, fmt.Errorf("invalid storage.driver in %q: %w", configPath, err)
 				}
@@ -273,24 +409,135 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 				storageDriverExplicit = true
 			}
 			if d := strings.TrimSpace(fc.Storage.DataDir); d != "" {
-				cfg.Storage.DataDir = resolvePath(rootDir, d)
+				resolved := resolvePath(rootDir, d)
+				cfg.Storage.DataDir = resolved
+				cfg.Storage.SQLite.DataDir = resolved
 			}
+
+			// Legacy flat Turso fields (still supported when nested storage.turso is omitted).
 			if u := strings.TrimSpace(fc.Storage.DatabaseURL); u != "" {
-				cfg.Storage.DatabaseURL = u
+				cfg.Storage.Turso.DatabaseURL = u
 			}
 			if tok := strings.TrimSpace(fc.Storage.AuthToken); tok != "" {
 				if !secretbox.IsEncrypted(tok) {
-					return ServiceConfig{}, fmt.Errorf("storage.authToken in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt' and store the encrypted value in storage.authTokenEncrypted", configPath, secretbox.Prefix)
+					return ServiceConfig{}, fmt.Errorf("storage.authToken in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt' and store the encrypted value in storage.turso.authTokenEncrypted", configPath, secretbox.Prefix)
 				}
-				rawStorageToken = tok
-				rawStorageTokenSource = "service-config.json"
+				cfg.Storage.Turso.EncryptedAuthToken = tok
+				cfg.Storage.Turso.AuthTokenSource = "service-config.json"
 			}
 			if tok := strings.TrimSpace(fc.Storage.AuthTokenEncrypted); tok != "" {
 				if !secretbox.IsEncrypted(tok) {
 					return ServiceConfig{}, fmt.Errorf("storage.authTokenEncrypted in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt'", configPath, secretbox.Prefix)
 				}
-				rawStorageToken = tok
-				rawStorageTokenSource = "service-config.json"
+				cfg.Storage.Turso.EncryptedAuthToken = tok
+				cfg.Storage.Turso.AuthTokenSource = "service-config.json"
+			}
+
+			if sc := fc.Storage.SQLite; sc != nil {
+				if d := strings.TrimSpace(sc.DataDir); d != "" {
+					cfg.Storage.SQLite.DataDir = resolvePath(rootDir, d)
+				}
+				if fn := strings.TrimSpace(sc.FileName); fn != "" {
+					cfg.Storage.SQLite.FileName = fn
+				}
+				if jm := strings.TrimSpace(sc.JournalMode); jm != "" {
+					cfg.Storage.SQLite.JournalMode = jm
+				}
+				if bt := strings.TrimSpace(sc.BusyTimeout); bt != "" {
+					d, err := parsePositiveDuration(bt)
+					if err != nil {
+						return ServiceConfig{}, fmt.Errorf("invalid storage.sqlite.busyTimeout in %q: %w", configPath, err)
+					}
+					cfg.Storage.SQLite.BusyTimeout = d
+				}
+				if sc.ForeignKeys != nil {
+					cfg.Storage.SQLite.ForeignKeys = *sc.ForeignKeys
+				}
+				if sc.MaxOpenConns != nil {
+					cfg.Storage.SQLite.MaxOpenConns = *sc.MaxOpenConns
+				}
+			}
+
+			if tc := fc.Storage.Turso; tc != nil {
+				if u := strings.TrimSpace(tc.DatabaseURL); u != "" {
+					cfg.Storage.Turso.DatabaseURL = u
+				}
+				if tok := strings.TrimSpace(tc.AuthToken); tok != "" {
+					if !secretbox.IsEncrypted(tok) {
+						return ServiceConfig{}, fmt.Errorf("storage.turso.authToken in %q must be encrypted (%s...); store the encrypted value in storage.turso.authTokenEncrypted", configPath, secretbox.Prefix)
+					}
+					cfg.Storage.Turso.EncryptedAuthToken = tok
+					cfg.Storage.Turso.AuthTokenSource = "service-config.json"
+				}
+				if tok := strings.TrimSpace(tc.AuthTokenEncrypted); tok != "" {
+					if !secretbox.IsEncrypted(tok) {
+						return ServiceConfig{}, fmt.Errorf("storage.turso.authTokenEncrypted in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt'", configPath, secretbox.Prefix)
+					}
+					cfg.Storage.Turso.EncryptedAuthToken = tok
+					cfg.Storage.Turso.AuthTokenSource = "service-config.json"
+				}
+				if pt := strings.TrimSpace(tc.PingTimeout); pt != "" {
+					d, err := parsePositiveDuration(pt)
+					if err != nil {
+						return ServiceConfig{}, fmt.Errorf("invalid storage.turso.pingTimeout in %q: %w", configPath, err)
+					}
+					cfg.Storage.Turso.PingTimeout = d
+				}
+				if tc.MaxOpenConns != nil {
+					cfg.Storage.Turso.MaxOpenConns = *tc.MaxOpenConns
+				}
+				if tc.MaxIdleConns != nil {
+					cfg.Storage.Turso.MaxIdleConns = *tc.MaxIdleConns
+				}
+				if cmi := strings.TrimSpace(tc.ConnMaxIdleTime); cmi != "" {
+					d, err := parsePositiveDuration(cmi)
+					if err != nil {
+						return ServiceConfig{}, fmt.Errorf("invalid storage.turso.connMaxIdleTime in %q: %w", configPath, err)
+					}
+					cfg.Storage.Turso.ConnMaxIdleTime = d
+				} else if cml := strings.TrimSpace(tc.ConnMaxLifetime); cml != "" {
+					d, err := parsePositiveDuration(cml)
+					if err != nil {
+						return ServiceConfig{}, fmt.Errorf("invalid storage.turso.connMaxLifetime in %q: %w", configPath, err)
+					}
+					cfg.Storage.Turso.ConnMaxIdleTime = d
+				}
+			}
+
+			if fsCfg := fc.Storage.Firestore; fsCfg != nil {
+				if p := strings.TrimSpace(fsCfg.ProjectID); p != "" {
+					cfg.Storage.Firestore.ProjectID = p
+				}
+				if db := strings.TrimSpace(fsCfg.DatabaseID); db != "" {
+					cfg.Storage.Firestore.DatabaseID = db
+				}
+				if pref := strings.TrimSpace(fsCfg.CollectionPrefix); pref != "" {
+					cfg.Storage.Firestore.CollectionPrefix = pref
+				}
+				if ep := strings.TrimSpace(fsCfg.Endpoint); ep != "" {
+					cfg.Storage.Firestore.Endpoint = normalizeFirestoreEndpoint(ep)
+				}
+				if creds := strings.TrimSpace(fsCfg.Credentials); creds != "" {
+					if !secretbox.IsEncrypted(creds) {
+						return ServiceConfig{}, fmt.Errorf("storage.firestore.credentials in %q must be encrypted (%s...); store the encrypted value in storage.firestore.credentialsEncrypted", configPath, secretbox.Prefix)
+					}
+					cfg.Storage.Firestore.EncryptedCredentials = creds
+					cfg.Storage.Firestore.CredentialsSource = "service-config.json"
+				}
+				if creds := strings.TrimSpace(fsCfg.CredentialsEncrypted); creds != "" {
+					if !secretbox.IsEncrypted(creds) {
+						return ServiceConfig{}, fmt.Errorf("storage.firestore.credentialsEncrypted in %q must be encrypted (%s...); run 'go run ./cmd/server secret encrypt'", configPath, secretbox.Prefix)
+					}
+					cfg.Storage.Firestore.EncryptedCredentials = creds
+					cfg.Storage.Firestore.CredentialsSource = "service-config.json"
+				}
+				if t := strings.TrimSpace(fsCfg.Timeout); t != "" {
+					d, err := parsePositiveDuration(t)
+					if err != nil {
+						return ServiceConfig{}, fmt.Errorf("invalid storage.firestore.timeout in %q: %w", configPath, err)
+					}
+					cfg.Storage.Firestore.Timeout = d
+				}
 			}
 		}
 		if fc.Cache != nil {
@@ -409,53 +656,97 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 	}
 
 	if envDataDir := strings.TrimSpace(getenv("DATA_DIR")); envDataDir != "" {
-		cfg.Storage.DataDir = resolvePath(rootDir, envDataDir)
+		resolved := resolvePath(rootDir, envDataDir)
+		cfg.Storage.DataDir = resolved
+		cfg.Storage.SQLite.DataDir = resolved
 	}
-	if envDBDriver := strings.TrimSpace(getenv("DB_DRIVER")); envDBDriver != "" {
-		normalized, err := normalizeStorageDriver(envDBDriver)
+	if envDriver, envDriverKey := firstNonEmptyEnvWithName(getenv, "STORE_DRIVER", "DB_DRIVER"); envDriver != "" {
+		normalized, err := store.NormalizeDriver(envDriver)
 		if err != nil {
-			return ServiceConfig{}, fmt.Errorf("invalid DB_DRIVER=%q: %w", envDBDriver, err)
+			return ServiceConfig{}, fmt.Errorf("invalid %s=%q: %w", envDriverKey, envDriver, err)
 		}
 		cfg.Storage.Driver = normalized
 		storageDriverExplicit = true
 	}
+
+	// SQLite environment overrides
+	if v := strings.TrimSpace(getenv("SQLITE_FILE")); v != "" {
+		cfg.Storage.SQLite.FileName = v
+	}
+	if v := strings.TrimSpace(getenv("SQLITE_JOURNAL_MODE")); v != "" {
+		cfg.Storage.SQLite.JournalMode = v
+	}
+	if v := strings.TrimSpace(getenv("SQLITE_BUSY_TIMEOUT")); v != "" {
+		d, err := parsePositiveDuration(v)
+		if err != nil {
+			return ServiceConfig{}, fmt.Errorf("invalid SQLITE_BUSY_TIMEOUT=%q: %w", v, err)
+		}
+		cfg.Storage.SQLite.BusyTimeout = d
+	}
+	if v := strings.TrimSpace(getenv("SQLITE_MAX_OPEN_CONNS")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return ServiceConfig{}, fmt.Errorf("invalid SQLITE_MAX_OPEN_CONNS=%q: must be a positive integer", v)
+		}
+		cfg.Storage.SQLite.MaxOpenConns = n
+	}
+
+	// Turso / libSQL environment overrides
 	if envDBURL := firstNonEmptyEnv(getenv, "TURSO_DATABASE_URL", "DATABASE_URL"); envDBURL != "" {
-		cfg.Storage.DatabaseURL = envDBURL
+		cfg.Storage.Turso.DatabaseURL = envDBURL
 	}
 	if envTok, envName := firstNonEmptyEnvWithName(getenv, "TURSO_AUTH_TOKEN", "TURSO_AUTH_TOKEN_ENCRYPTED", "DATABASE_AUTH_TOKEN"); envTok != "" {
-		if !secretbox.IsEncrypted(envTok) {
-			return ServiceConfig{}, fmt.Errorf("%s must be encrypted (%s...); encrypt it with 'SECRET_ENCRYPTION_KEY=<key> go run ./cmd/server secret encrypt'", envName, secretbox.Prefix)
-		}
-		rawStorageToken = envTok
-		rawStorageTokenSource = envName
+		cfg.Storage.Turso.EncryptedAuthToken = envTok
+		cfg.Storage.Turso.AuthTokenSource = envName
 	}
-
-	if !storageDriverExplicit && cfg.Storage.DatabaseURL != "" {
-		cfg.Storage.Driver = StorageDriverTurso
-	}
-
-	if cfg.Storage.IsRemote() {
-		if cfg.Storage.DatabaseURL == "" {
-			return ServiceConfig{}, errors.New("remote SQLite driver requires storage.databaseUrl or TURSO_DATABASE_URL")
-		}
-		isLoopback, err := validateRemoteDatabaseURL(cfg.Storage.DatabaseURL)
+	if v := strings.TrimSpace(getenv("TURSO_PING_TIMEOUT")); v != "" {
+		d, err := parsePositiveDuration(v)
 		if err != nil {
-			return ServiceConfig{}, fmt.Errorf("invalid remote SQLite database URL: %w", err)
+			return ServiceConfig{}, fmt.Errorf("invalid TURSO_PING_TIMEOUT=%q: %w", v, err)
 		}
-		if rawStorageToken != "" {
-			encKey := firstNonEmptyEnv(getenv, "SECRET_ENCRYPTION_KEY", "TURSO_TOKEN_ENCRYPTION_KEY")
-			if encKey == "" {
-				return ServiceConfig{}, fmt.Errorf("SECRET_ENCRYPTION_KEY is required to decrypt %s", rawStorageTokenSource)
-			}
-			plainToken, err := secretbox.Decrypt(rawStorageToken, encKey)
-			if err != nil {
-				return ServiceConfig{}, fmt.Errorf("decrypt %s: %w", rawStorageTokenSource, err)
-			}
-			cfg.Storage.AuthToken = plainToken
-			cfg.Storage.AuthTokenSource = rawStorageTokenSource
-		} else if !isLoopback {
-			return ServiceConfig{}, fmt.Errorf("remote SQLite URL (%s) requires an encrypted auth token (%s...) via TURSO_AUTH_TOKEN or storage.authTokenEncrypted", secretbox.RedactURL(cfg.Storage.DatabaseURL), secretbox.Prefix)
+		cfg.Storage.Turso.PingTimeout = d
+	}
+
+	// Google Cloud Firestore environment overrides
+	if v := firstNonEmptyEnv(getenv, "FIRESTORE_PROJECT_ID", "GOOGLE_CLOUD_PROJECT"); v != "" {
+		cfg.Storage.Firestore.ProjectID = v
+	}
+	if v := strings.TrimSpace(getenv("FIRESTORE_DATABASE_ID")); v != "" {
+		cfg.Storage.Firestore.DatabaseID = v
+	}
+	if v := strings.TrimSpace(getenv("FIRESTORE_COLLECTION_PREFIX")); v != "" {
+		cfg.Storage.Firestore.CollectionPrefix = v
+	}
+	if v := firstNonEmptyEnv(getenv, "FIRESTORE_ENDPOINT", "FIRESTORE_EMULATOR_HOST"); v != "" {
+		cfg.Storage.Firestore.Endpoint = normalizeFirestoreEndpoint(v)
+	}
+	if v, name := firstNonEmptyEnvWithName(getenv, "FIRESTORE_CREDENTIALS", "FIRESTORE_CREDENTIALS_ENCRYPTED"); v != "" {
+		cfg.Storage.Firestore.EncryptedCredentials = v
+		cfg.Storage.Firestore.CredentialsSource = name
+	}
+	if v := strings.TrimSpace(getenv("FIRESTORE_TIMEOUT")); v != "" {
+		d, err := parsePositiveDuration(v)
+		if err != nil {
+			return ServiceConfig{}, fmt.Errorf("invalid FIRESTORE_TIMEOUT=%q: %w", v, err)
 		}
+		cfg.Storage.Firestore.Timeout = d
+	}
+
+	cfg.Storage.EncryptionKey = firstNonEmptyEnv(getenv, "SECRET_ENCRYPTION_KEY", "TURSO_TOKEN_ENCRYPTION_KEY")
+
+	// Auto-select remote backend when driver was not explicitly specified.
+	if !storageDriverExplicit {
+		switch {
+		case cfg.Storage.Turso.DatabaseURL != "":
+			cfg.Storage.Driver = StorageDriverTurso
+		case cfg.Storage.Firestore.ProjectID != "":
+			cfg.Storage.Driver = StorageDriverFirestore
+		}
+	}
+
+	// Delegate property validation for the selected store implementation to internal/store/factory.
+	if err := factory.Validate(cfg.Storage.FactoryOptions("")...); err != nil {
+		return ServiceConfig{}, err
 	}
 
 	if envCacheEnabled := strings.TrimSpace(getenv("CACHE_ENABLED")); envCacheEnabled != "" {
@@ -601,17 +892,6 @@ func LoadWithEnv(rootDir string, getenv func(string) string) (ServiceConfig, err
 	return cfg, nil
 }
 
-func normalizeStorageDriver(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case StorageDriverLocal, "sqlite", "sqlite3", "file":
-		return StorageDriverLocal, nil
-	case StorageDriverTurso, "libsql", "remote":
-		return StorageDriverTurso, nil
-	default:
-		return "", errors.New("expected one of: local, turso")
-	}
-}
-
 func firstNonEmptyEnv(getenv func(string) string, keys ...string) string {
 	val, _ := firstNonEmptyEnvWithName(getenv, keys...)
 	return val
@@ -626,32 +906,15 @@ func firstNonEmptyEnvWithName(getenv func(string) string, keys ...string) (strin
 	return "", ""
 }
 
-func validateRemoteDatabaseURL(raw string) (isLoopback bool, err error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false, err
+func normalizeFirestoreEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
 	}
-	scheme := strings.ToLower(u.Scheme)
-	switch scheme {
-	case "libsql", "https", "http", "wss", "ws":
-	default:
-		return false, fmt.Errorf("unsupported scheme %q (expected libsql://, https://, wss://, http://, or ws://)", u.Scheme)
+	if !strings.Contains(raw, "://") {
+		return "http://" + raw
 	}
-	if strings.TrimSpace(u.Host) == "" {
-		return false, errors.New("missing host")
-	}
-	if u.User != nil {
-		return false, errors.New("embedded credentials in database URL are not allowed; use encrypted TURSO_AUTH_TOKEN instead")
-	}
-	for k := range u.Query() {
-		lower := strings.ToLower(k)
-		if lower == "authtoken" || lower == "auth_token" || lower == "jwt" || lower == "token" {
-			return false, fmt.Errorf("query parameter %q in database URL is not allowed; use encrypted TURSO_AUTH_TOKEN instead", k)
-		}
-	}
-	host := strings.ToLower(u.Hostname())
-	isLoopback = (scheme == "http" || scheme == "ws") && (host == "127.0.0.1" || host == "localhost" || host == "::1")
-	return isLoopback, nil
+	return raw
 }
 
 func normalizeEmailProvider(raw string) (string, error) {

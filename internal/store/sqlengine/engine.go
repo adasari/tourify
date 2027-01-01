@@ -1,169 +1,62 @@
-package store
+package sqlengine
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
-	libsql "github.com/tursodatabase/libsql-client-go/libsql"
-	_ "modernc.org/sqlite"
-
-	"boat-tourism/internal/auth"
 	"boat-tourism/internal/model"
-	"boat-tourism/internal/secretbox"
+	"boat-tourism/internal/store"
 )
 
-const (
-	DriverLocal = "local"
-	DriverTurso = "turso"
-)
+var _ store.Store = (*Engine)(nil)
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-type Options struct {
-	Driver         string
-	DBPath         string
-	DatabaseURL    string
-	AuthToken      string
-	SeedConfigPath string
+// Engine implements store.Store on top of any SQLite-compatible *sql.DB
+// (local SQLite via modernc.org/sqlite or remote Turso/libSQL via libsql-client-go).
+type Engine struct {
+	db   *sql.DB
+	info store.Info
 }
 
-type Store struct {
-	db     *sql.DB
-	remote bool
-}
-
-func Open(dbPath, seedConfigPath string) (*Store, error) {
-	return OpenWithOptions(Options{
-		Driver:         DriverLocal,
-		DBPath:         dbPath,
-		SeedConfigPath: seedConfigPath,
-	})
-}
-
-func OpenWithOptions(opts Options) (*Store, error) {
-	driverName := strings.ToLower(strings.TrimSpace(opts.Driver))
-	if driverName == "" {
-		if strings.TrimSpace(opts.DatabaseURL) != "" {
-			driverName = DriverTurso
-		} else {
-			driverName = DriverLocal
-		}
+// New initializes migrations and optional seeding on an already-opened *sql.DB.
+// If initialization fails, New closes db before returning the error.
+func New(db *sql.DB, info store.Info, seedConfigPath string) (*Engine, error) {
+	if db == nil {
+		return nil, errors.New("sqlengine requires a non-nil *sql.DB")
 	}
-
-	var (
-		db     *sql.DB
-		remote bool
-		err    error
-	)
-
-	switch driverName {
-	case DriverLocal, "sqlite", "sqlite3", "file":
-		if strings.TrimSpace(opts.DBPath) == "" {
-			return nil, errors.New("local sqlite requires DBPath")
-		}
-		if err := os.MkdirAll(filepath.Dir(opts.DBPath), 0o755); err != nil {
-			return nil, fmt.Errorf("create data dir: %w", err)
-		}
-		db, err = sql.Open("sqlite", opts.DBPath)
-		if err != nil {
-			return nil, fmt.Errorf("open sqlite: %w", err)
-		}
-		db.SetMaxOpenConns(1)
-		db.SetMaxIdleConns(1)
-
-		for _, pragma := range []string{
-			"PRAGMA journal_mode = WAL;",
-			"PRAGMA busy_timeout = 5000;",
-			"PRAGMA foreign_keys = ON;",
-		} {
-			if _, err := db.Exec(pragma); err != nil {
-				db.Close()
-				return nil, fmt.Errorf("apply %s: %w", pragma, err)
-			}
-		}
-
-	case DriverTurso, "libsql", "remote":
-		dbURL := strings.TrimSpace(opts.DatabaseURL)
-		if dbURL == "" {
-			return nil, errors.New("remote sqlite requires DatabaseURL")
-		}
-		connectorOpts := make([]libsql.Option, 0, 1)
-		if tok := strings.TrimSpace(opts.AuthToken); tok != "" {
-			connectorOpts = append(connectorOpts, libsql.WithAuthToken(tok))
-		}
-		connector, err := libsql.NewConnector(dbURL, connectorOpts...)
-		if err != nil {
-			return nil, fmt.Errorf("configure remote sqlite (%s): %w", secretbox.RedactURL(dbURL), err)
-		}
-		db = sql.OpenDB(connector)
-		db.SetMaxOpenConns(10)
-		db.SetMaxIdleConns(5)
-		db.SetConnMaxIdleTime(20 * time.Second)
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := db.PingContext(ctx); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("connect remote sqlite (%s): %w", secretbox.RedactURL(dbURL), err)
-		}
-		remote = true
-
-	default:
-		return nil, fmt.Errorf("unsupported sqlite driver %q", opts.Driver)
-	}
-
-	s := &Store{db: db, remote: remote}
-	if err := s.migrate(); err != nil {
-		db.Close()
+	e := &Engine{db: db, info: info}
+	if err := e.migrate(); err != nil {
+		_ = db.Close()
 		return nil, err
 	}
-	if err := s.seedIfEmpty(opts.SeedConfigPath); err != nil {
-		db.Close()
-		return nil, err
+	if strings.TrimSpace(seedConfigPath) != "" {
+		if err := e.seedIfEmpty(seedConfigPath); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
-	return s, nil
+	return e, nil
 }
 
-func (s *Store) Close() error {
+func (s *Engine) Info() store.Info {
+	return s.info
+}
+
+func (s *Engine) Close() error {
 	return s.db.Close()
 }
 
-func nowISO() string {
-	return time.Now().UTC().Format(time.RFC3339)
+// DB exposes the underlying *sql.DB for driver-specific diagnostics and migration tests.
+func (s *Engine) DB() *sql.DB {
+	return s.db
 }
 
-func slugID(text, prefix string) string {
-	base := nonSlug.ReplaceAllString(strings.ToLower(strings.TrimSpace(text)), "-")
-	base = strings.Trim(base, "-")
-	if len(base) > 48 {
-		base = base[:48]
-	}
-	if base == "" {
-		base = prefix
-	}
-	buf := make([]byte, 3)
-	_, _ = rand.Read(buf)
-	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(buf))
-}
-
-func bookingReference() string {
-	buf := make([]byte, 2)
-	_, _ = rand.Read(buf)
-	return fmt.Sprintf("RR-%s-%s", time.Now().UTC().Format("20060102"), strings.ToUpper(hex.EncodeToString(buf)))
-}
-
-func (s *Store) migrate() error {
+func (s *Engine) migrate() error {
 	schemaStatements := []string{
 		`CREATE TABLE IF NOT EXISTS business_settings (
 	id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -296,7 +189,7 @@ func (s *Store) migrate() error {
 	return s.migrateLegacyPhotoTestimonials()
 }
 
-func (s *Store) ensurePhotoColumns() error {
+func (s *Engine) ensurePhotoColumns() error {
 	rows, err := s.db.Query("PRAGMA table_info(photos)")
 	if err != nil {
 		return err
@@ -324,7 +217,7 @@ func (s *Store) ensurePhotoColumns() error {
 	return nil
 }
 
-func (s *Store) migrateLegacyPhotoTestimonials() error {
+func (s *Engine) migrateLegacyPhotoTestimonials() error {
 	var count int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM testimonials").Scan(&count); err != nil || count > 0 {
 		return err
@@ -381,7 +274,7 @@ func (s *Store) migrateLegacyPhotoTestimonials() error {
 		return err
 	}
 	defer tx.Rollback()
-	ts := nowISO()
+	ts := store.NowISO()
 	for i, it := range items {
 		rating := it.rating
 		if rating < 0 || rating > 5 {
@@ -405,7 +298,7 @@ func (s *Store) migrateLegacyPhotoTestimonials() error {
 	return tx.Commit()
 }
 
-func (s *Store) ensureBusinessSettingsColumns() error {
+func (s *Engine) ensureBusinessSettingsColumns() error {
 	rows, err := s.db.Query("PRAGMA table_info(business_settings)")
 	if err != nil {
 		return err
@@ -445,7 +338,7 @@ func (s *Store) ensureBusinessSettingsColumns() error {
 	return nil
 }
 
-func (s *Store) ensurePackageColumns() error {
+func (s *Engine) ensurePackageColumns() error {
 	rows, err := s.db.Query("PRAGMA table_info(packages)")
 	if err != nil {
 		return err
@@ -496,7 +389,7 @@ func (s *Store) ensurePackageColumns() error {
 // dropPackagesPhotoForeignKeyIfPresent removes the legacy ON DELETE RESTRICT FK from packages.image_id
 // so soft-deleted packages preserve their original image_id without blocking DeletePhoto.
 // Live packages still block photo deletion via the application-level check in DeletePhoto.
-func (s *Store) dropPackagesPhotoForeignKeyIfPresent() error {
+func (s *Engine) dropPackagesPhotoForeignKeyIfPresent() error {
 	rows, err := s.db.Query("PRAGMA foreign_key_list(packages)")
 	if err != nil {
 		return err
@@ -587,7 +480,7 @@ FROM packages`,
 	return nil
 }
 
-func (s *Store) ensureBookingColumns() error {
+func (s *Engine) ensureBookingColumns() error {
 	rows, err := s.db.Query("PRAGMA table_info(bookings)")
 	if err != nil {
 		return err
@@ -625,7 +518,7 @@ func (s *Store) ensureBookingColumns() error {
 	return nil
 }
 
-func (s *Store) seedIfEmpty(seedConfigPath string) error {
+func (s *Engine) seedIfEmpty(seedConfigPath string) error {
 	var count int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM business_settings").Scan(&count); err != nil {
 		return err
@@ -661,7 +554,7 @@ func (s *Store) seedIfEmpty(seedConfigPath string) error {
 	}
 	defer tx.Rollback()
 
-	ts := nowISO()
+	ts := store.NowISO()
 	demoVal := 0
 	if seed.Demo {
 		demoVal = 1
@@ -762,154 +655,129 @@ func (s *Store) seedIfEmpty(seedConfigPath string) error {
 	return tx.Commit()
 }
 
-func (s *Store) EnsureAdminUser(username, password string, isProduction bool) (finalUser string, generatedPassword string, err error) {
-	username = strings.TrimSpace(username)
-	ts := nowISO()
-
-	if username != "" && password != "" {
-		hash, err := auth.HashPassword(password)
-		if err != nil {
-			return "", "", err
-		}
-		var existingID int64
-		scanErr := s.db.QueryRow("SELECT id FROM admin_users WHERE username = ?", username).Scan(&existingID)
-		if scanErr == nil {
-			_, err = s.db.Exec("UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?", hash, ts, existingID)
-			return username, "", err
-		}
-		if !errors.Is(scanErr, sql.ErrNoRows) {
-			return "", "", scanErr
-		}
-		_, err = s.db.Exec("INSERT INTO admin_users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)", username, hash, ts, ts)
-		return username, "", err
-	}
-
-	var existingUser string
-	if err := s.db.QueryRow("SELECT username FROM admin_users ORDER BY id ASC LIMIT 1").Scan(&existingUser); err == nil {
-		return existingUser, "", nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
-	}
-
-	if isProduction {
-		return "", "", errors.New("ADMIN_USERNAME and ADMIN_PASSWORD environment variables are required in production")
-	}
-
-	if username == "" {
-		username = "admin"
-	}
-	raw := make([]byte, 9)
-	if _, err := rand.Read(raw); err != nil {
-		return "", "", err
-	}
-	generatedPassword = base64.RawURLEncoding.EncodeToString(raw)
-	hash, err := auth.HashPassword(generatedPassword)
-	if err != nil {
-		return "", "", err
-	}
-	if _, err := s.db.Exec("INSERT INTO admin_users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)", username, hash, ts, ts); err != nil {
-		return "", "", err
-	}
-	return username, generatedPassword, nil
-}
-
-func (s *Store) AuthenticateAdmin(username, password string) (*model.AdminUser, error) {
-	var u model.AdminUser
-	var hash string
-	err := s.db.QueryRow("SELECT id, username, password_hash FROM admin_users WHERE username = ?", strings.TrimSpace(username)).Scan(&u.ID, &u.Username, &hash)
+func (s *Engine) GetAdminUserByUsername(username string) (*model.AdminUserRecord, error) {
+	var rec model.AdminUserRecord
+	err := s.db.QueryRow(
+		"SELECT id, username, password_hash, created_at, updated_at FROM admin_users WHERE username = ?",
+		strings.TrimSpace(username),
+	).Scan(&rec.ID, &rec.Username, &rec.PasswordHash, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !auth.VerifyPassword(password, hash) {
+	return &rec, nil
+}
+
+func (s *Engine) GetAdminUserByID(id int64) (*model.AdminUserRecord, error) {
+	var rec model.AdminUserRecord
+	err := s.db.QueryRow(
+		"SELECT id, username, password_hash, created_at, updated_at FROM admin_users WHERE id = ?",
+		id,
+	).Scan(&rec.ID, &rec.Username, &rec.PasswordHash, &rec.CreatedAt, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return &u, nil
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
-func (s *Store) ChangeAdminPassword(userID int64, currentPassword, newPassword string) error {
-	var hash string
-	if err := s.db.QueryRow("SELECT password_hash FROM admin_users WHERE id = ?", userID).Scan(&hash); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return model.ErrNotFound
-		}
-		return err
+func (s *Engine) GetFirstAdminUser() (*model.AdminUserRecord, error) {
+	var rec model.AdminUserRecord
+	err := s.db.QueryRow(
+		"SELECT id, username, password_hash, created_at, updated_at FROM admin_users ORDER BY id ASC LIMIT 1",
+	).Scan(&rec.ID, &rec.Username, &rec.PasswordHash, &rec.CreatedAt, &rec.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
 	}
-	if !auth.VerifyPassword(currentPassword, hash) {
-		return errors.New("Current password is incorrect.")
-	}
-	nextHash, err := auth.HashPassword(newPassword)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = s.db.Exec("UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?", nextHash, nowISO(), userID)
-	return err
+	return &rec, nil
 }
 
-func (s *Store) CreateSession(userID int64) (string, error) {
-	rawToken, err := auth.GenerateToken(32)
-	if err != nil {
-		return "", err
-	}
-	ts := nowISO()
-	expiresAt := time.Now().UTC().Add(auth.SessionTTL).Format(time.RFC3339)
-	_, _ = s.db.Exec("DELETE FROM admin_sessions WHERE expires_at <= ?", ts)
-	_, err = s.db.Exec(
-		"INSERT INTO admin_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-		auth.HashSessionToken(rawToken), userID, ts, expiresAt,
+func (s *Engine) CreateAdminUser(username, passwordHash, createdAt string) (*model.AdminUserRecord, error) {
+	res, err := s.db.Exec(
+		"INSERT INTO admin_users (username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?)",
+		username, passwordHash, createdAt, createdAt,
 	)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return rawToken, nil
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	return &model.AdminUserRecord{
+		ID:           id,
+		Username:     username,
+		PasswordHash: passwordHash,
+		CreatedAt:    createdAt,
+		UpdatedAt:    createdAt,
+	}, nil
 }
 
-func (s *Store) GetSessionUser(rawToken string) (*model.AdminUser, error) {
-	if rawToken == "" {
-		return nil, nil
+func (s *Engine) UpdateAdminPasswordHash(userID int64, passwordHash, updatedAt string) error {
+	res, err := s.db.Exec(
+		"UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?",
+		passwordHash, updatedAt, userID,
+	)
+	if err != nil {
+		return err
 	}
-	var u model.AdminUser
-	var expiresAt string
-	tokenHash := auth.HashSessionToken(rawToken)
-	err := s.db.QueryRow(`
-		SELECT u.id, u.username, s.expires_at
-		FROM admin_sessions s
-		JOIN admin_users u ON u.id = s.user_id
-		WHERE s.token_hash = ?`, tokenHash,
-	).Scan(&u.ID, &u.Username, &expiresAt)
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return model.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Engine) CreateAdminSession(session model.AdminSessionRecord) error {
+	_, err := s.db.Exec(
+		"INSERT INTO admin_sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+		session.TokenHash, session.UserID, session.CreatedAt, session.ExpiresAt,
+	)
+	return err
+}
+
+func (s *Engine) GetAdminSession(tokenHash string) (*model.AdminSessionRecord, error) {
+	var rec model.AdminSessionRecord
+	err := s.db.QueryRow(
+		"SELECT token_hash, user_id, created_at, expires_at FROM admin_sessions WHERE token_hash = ?",
+		tokenHash,
+	).Scan(&rec.TokenHash, &rec.UserID, &rec.CreatedAt, &rec.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if expiresAt <= nowISO() {
-		_, _ = s.db.Exec("DELETE FROM admin_sessions WHERE token_hash = ?", tokenHash)
-		return nil, nil
-	}
-	return &u, nil
+	return &rec, nil
 }
 
-func (s *Store) DeleteSession(rawToken string) error {
-	if rawToken == "" {
-		return nil
-	}
-	_, err := s.db.Exec("DELETE FROM admin_sessions WHERE token_hash = ?", auth.HashSessionToken(rawToken))
+func (s *Engine) DeleteAdminSession(tokenHash string) error {
+	_, err := s.db.Exec("DELETE FROM admin_sessions WHERE token_hash = ?", tokenHash)
 	return err
 }
 
-func (s *Store) DeleteOtherSessions(userID int64, keepRawToken string) error {
-	if keepRawToken == "" {
+func (s *Engine) DeleteExpiredAdminSessions(nowISO string) error {
+	_, err := s.db.Exec("DELETE FROM admin_sessions WHERE expires_at <= ?", nowISO)
+	return err
+}
+
+func (s *Engine) DeleteOtherAdminSessions(userID int64, keepTokenHash string) error {
+	if keepTokenHash == "" {
 		_, err := s.db.Exec("DELETE FROM admin_sessions WHERE user_id = ?", userID)
 		return err
 	}
-	_, err := s.db.Exec("DELETE FROM admin_sessions WHERE user_id = ? AND token_hash != ?", userID, auth.HashSessionToken(keepRawToken))
+	_, err := s.db.Exec("DELETE FROM admin_sessions WHERE user_id = ? AND token_hash != ?", userID, keepTokenHash)
 	return err
 }
 
-func (s *Store) GetSettings() (*model.SiteSettings, error) {
+func (s *Engine) GetSettings() (*model.SiteSettings, error) {
 	var demo int
 	var b model.Business
 	var labelsRaw, themeRaw, featuresRaw, sectionsRaw string
@@ -969,7 +837,7 @@ func (s *Store) GetSettings() (*model.SiteSettings, error) {
 	}, nil
 }
 
-func (s *Store) UpdateSettings(payload model.SettingsPayload) (*model.SiteSettings, error) {
+func (s *Engine) UpdateSettings(payload model.SettingsPayload) (*model.SiteSettings, error) {
 	current, err := s.GetSettings()
 	if err != nil {
 		return nil, err
@@ -1031,7 +899,7 @@ func (s *Store) UpdateSettings(payload model.SettingsPayload) (*model.SiteSettin
 		demoVal, next.Name, next.Village, next.Region, next.Tagline, next.Description,
 		next.Phone, next.SecondaryPhone, next.Email, next.Address, next.Hours, next.MapURL,
 		next.LogoIcon, next.LogoURL, next.ServiceNoun,
-		string(labelsBytes), string(themeBytes), string(featuresBytes), string(sectionsBytes), nowISO(),
+		string(labelsBytes), string(themeBytes), string(featuresBytes), string(sectionsBytes), store.NowISO(),
 	)
 	if err != nil {
 		return nil, err
@@ -1039,7 +907,7 @@ func (s *Store) UpdateSettings(payload model.SettingsPayload) (*model.SiteSettin
 	return s.GetSettings()
 }
 
-func (s *Store) ListPhotos() ([]model.Photo, error) {
+func (s *Engine) ListPhotos() ([]model.Photo, error) {
 	rows, err := s.db.Query(`
 		SELECT id, src, alt, folder, category, enabled, sort_order
 		FROM photos
@@ -1061,7 +929,7 @@ func (s *Store) ListPhotos() ([]model.Photo, error) {
 	return photos, rows.Err()
 }
 
-func (s *Store) AddPhoto(src, alt, folder, category string, enabled bool) (*model.Photo, error) {
+func (s *Engine) AddPhoto(src, alt, folder, category string, enabled bool) (*model.Photo, error) {
 	existing, err := s.ListPhotos()
 	if err != nil {
 		return nil, err
@@ -1073,7 +941,7 @@ func (s *Store) AddPhoto(src, alt, folder, category string, enabled bool) (*mode
 		folder = "home"
 	}
 	p := model.Photo{
-		ID:       slugID(alt, "photo"),
+		ID:       store.SlugID(alt, "photo"),
 		Src:      src,
 		Alt:      alt,
 		Folder:   folder,
@@ -1095,7 +963,7 @@ func (s *Store) AddPhoto(src, alt, folder, category string, enabled bool) (*mode
 	}
 	_, err = s.db.Exec(
 		`INSERT INTO photos (id, src, alt, folder, category, enabled, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Src, p.Alt, p.Folder, p.Category, enabledVal, nextOrder, nowISO(),
+		p.ID, p.Src, p.Alt, p.Folder, p.Category, enabledVal, nextOrder, store.NowISO(),
 	)
 	if err != nil {
 		return nil, err
@@ -1104,7 +972,7 @@ func (s *Store) AddPhoto(src, alt, folder, category string, enabled bool) (*mode
 	return &p, nil
 }
 
-func (s *Store) UpdatePhoto(id string, alt, folder, category *string, enabled *bool) (*model.Photo, error) {
+func (s *Engine) UpdatePhoto(id string, alt, folder, category *string, enabled *bool) (*model.Photo, error) {
 	var p model.Photo
 	var en int
 	err := s.db.QueryRow(`SELECT id, src, alt, folder, category, enabled, sort_order FROM photos WHERE id = ?`, id).
@@ -1151,7 +1019,7 @@ func (s *Store) UpdatePhoto(id string, alt, folder, category *string, enabled *b
 	return &p, nil
 }
 
-func (s *Store) ReorderPhotos(ids []string) ([]model.Photo, error) {
+func (s *Engine) ReorderPhotos(ids []string) ([]model.Photo, error) {
 	existing, err := s.ListPhotos()
 	if err != nil {
 		return nil, err
@@ -1186,7 +1054,7 @@ func (s *Store) ReorderPhotos(ids []string) ([]model.Photo, error) {
 	return s.ListPhotos()
 }
 
-func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
+func (s *Engine) DeletePhoto(id string) (*model.Photo, error) {
 	var p model.Photo
 	var en int
 	err := s.db.QueryRow("SELECT id, src, alt, folder, category, enabled, sort_order FROM photos WHERE id = ?", id).
@@ -1229,7 +1097,7 @@ func (s *Store) DeletePhoto(id string) (*model.Photo, error) {
 	return &p, nil
 }
 
-func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
+func (s *Engine) ListPackages(activeOnly bool) ([]model.Package, error) {
 	q := "SELECT id, name, package_type, persons, duration, timing, summary, reporting_point, important_notes, pricing_json, highlights_json, exclusions_json, itinerary_json, image_id, image_url, active, sort_order FROM packages WHERE deleted_at = ''"
 	if activeOnly {
 		q += " AND active = 1"
@@ -1281,7 +1149,7 @@ func (s *Store) ListPackages(activeOnly bool) ([]model.Package, error) {
 	return list, rows.Err()
 }
 
-func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, error) {
+func (s *Engine) UpsertPackage(id string, input model.Package) (*model.Package, error) {
 	photos, err := s.ListPhotos()
 	if err != nil {
 		return nil, err
@@ -1314,7 +1182,7 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 		if len(all) >= model.MaxPackages {
 			return nil, fmt.Errorf("You can keep up to %d packages.", model.MaxPackages)
 		}
-		input.ID = slugID(input.Name, "pkg")
+		input.ID = store.SlugID(input.Name, "pkg")
 	}
 
 	features := model.DefaultSiteFeatures()
@@ -1343,7 +1211,7 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 	if input.Active {
 		activeVal = 1
 	}
-	ts := nowISO()
+	ts := store.NowISO()
 
 	if exists {
 		_, err = s.db.Exec(`
@@ -1382,7 +1250,7 @@ func (s *Store) UpsertPackage(id string, input model.Package) (*model.Package, e
 	return &input, nil
 }
 
-func (s *Store) ReorderPackages(ids []string) ([]model.Package, error) {
+func (s *Engine) ReorderPackages(ids []string) ([]model.Package, error) {
 	existing, err := s.ListPackages(false)
 	if err != nil {
 		return nil, err
@@ -1417,7 +1285,7 @@ func (s *Store) ReorderPackages(ids []string) ([]model.Package, error) {
 	return s.ListPackages(false)
 }
 
-func (s *Store) DeletePackage(id, deletedBy string) error {
+func (s *Engine) DeletePackage(id, deletedBy string) error {
 	cleanBy := strings.TrimSpace(deletedBy)
 	if cleanBy == "" {
 		cleanBy = "admin"
@@ -1446,7 +1314,7 @@ func (s *Store) DeletePackage(id, deletedBy string) error {
 			return errors.New("Activate another package before deleting this one.")
 		}
 	}
-	ts := nowISO()
+	ts := store.NowISO()
 	res, err := s.db.Exec(
 		"UPDATE packages SET active = 0, deleted_at = ?, deleted_by = ?, updated_at = ? WHERE id = ? AND deleted_at = ''",
 		ts, cleanBy, ts, id,
@@ -1461,7 +1329,7 @@ func (s *Store) DeletePackage(id, deletedBy string) error {
 	return nil
 }
 
-func (s *Store) ListTestimonials(activeOnly bool) ([]model.Testimonial, error) {
+func (s *Engine) ListTestimonials(activeOnly bool) ([]model.Testimonial, error) {
 	query := `
 		SELECT id, quote, author, meta, rating, active, sort_order
 		FROM testimonials`
@@ -1487,7 +1355,7 @@ func (s *Store) ListTestimonials(activeOnly bool) ([]model.Testimonial, error) {
 	return items, rows.Err()
 }
 
-func (s *Store) UpsertTestimonial(id string, input model.Testimonial) (*model.Testimonial, error) {
+func (s *Engine) UpsertTestimonial(id string, input model.Testimonial) (*model.Testimonial, error) {
 	var exists bool
 	if id != "" {
 		input.ID = id
@@ -1512,7 +1380,7 @@ func (s *Store) UpsertTestimonial(id string, input model.Testimonial) (*model.Te
 			if strings.TrimSpace(base) == "" {
 				base = "review"
 			}
-			input.ID = slugID(base, "review")
+			input.ID = store.SlugID(base, "review")
 		}
 	}
 
@@ -1524,7 +1392,7 @@ func (s *Store) UpsertTestimonial(id string, input model.Testimonial) (*model.Te
 	if input.Active {
 		activeVal = 1
 	}
-	ts := nowISO()
+	ts := store.NowISO()
 
 	if exists {
 		_, err := s.db.Exec(`
@@ -1567,7 +1435,7 @@ func (s *Store) UpsertTestimonial(id string, input model.Testimonial) (*model.Te
 	return &input, nil
 }
 
-func (s *Store) ReorderTestimonials(ids []string) ([]model.Testimonial, error) {
+func (s *Engine) ReorderTestimonials(ids []string) ([]model.Testimonial, error) {
 	existing, err := s.ListTestimonials(false)
 	if err != nil {
 		return nil, err
@@ -1602,7 +1470,7 @@ func (s *Store) ReorderTestimonials(ids []string) ([]model.Testimonial, error) {
 	return s.ListTestimonials(false)
 }
 
-func (s *Store) DeleteTestimonial(id string) error {
+func (s *Engine) DeleteTestimonial(id string) error {
 	res, err := s.db.Exec("DELETE FROM testimonials WHERE id = ?", id)
 	if err != nil {
 		return err
@@ -1614,7 +1482,7 @@ func (s *Store) DeleteTestimonial(id string) error {
 	return nil
 }
 
-func (s *Store) GetPublicSiteConfig() (*model.SiteConfig, error) {
+func (s *Engine) GetPublicSiteConfig() (*model.SiteConfig, error) {
 	settings, err := s.GetSettings()
 	if err != nil {
 		return nil, err
@@ -1654,7 +1522,7 @@ func (s *Store) GetPublicSiteConfig() (*model.SiteConfig, error) {
 	}, nil
 }
 
-func (s *Store) CreateBooking(in model.BookingInput) (*model.Booking, error) {
+func (s *Engine) CreateBooking(in model.BookingInput) (*model.Booking, error) {
 	maxGuests := 50
 	if settings, sErr := s.GetSettings(); sErr == nil && settings != nil && settings.Features.BookingMaxGuests > 0 {
 		maxGuests = settings.Features.BookingMaxGuests
@@ -1675,8 +1543,8 @@ func (s *Store) CreateBooking(in model.BookingInput) (*model.Booking, error) {
 		pkgID = sql.NullString{String: in.PackageID, Valid: true}
 	}
 
-	ref := bookingReference()
-	ts := nowISO()
+	ref := store.BookingReference()
+	ts := store.NowISO()
 	res, err := s.db.Exec(`
 		INSERT INTO bookings
 			(reference, customer_name, customer_phone, customer_email, package_id, package_name, travel_date, guests, notes, status, created_at)
@@ -1837,7 +1705,7 @@ const bookingListColumns = `id, reference, customer_name, customer_phone, custom
 	(SELECT COUNT(*) FROM booking_activities ba WHERE ba.booking_id = bookings.id AND ba.note != '') AS admin_note_count,
 	COALESCE((SELECT ba.note FROM booking_activities ba WHERE ba.booking_id = bookings.id AND ba.note != '' ORDER BY ba.id DESC LIMIT 1), '') AS latest_admin_note`
 
-func (s *Store) ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error) {
+func (s *Engine) ListBookings(rangeFilter, statusFilter string) ([]model.Booking, error) {
 	where, args := buildBookingWhere(model.NormalizeBookingQuery(model.BookingQuery{
 		Range:  rangeFilter,
 		Status: statusFilter,
@@ -1860,7 +1728,7 @@ func (s *Store) ListBookings(rangeFilter, statusFilter string) ([]model.Booking,
 	return list, rows.Err()
 }
 
-func (s *Store) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
+func (s *Engine) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, error) {
 	nq := model.NormalizeBookingQuery(query)
 	where, args := buildBookingWhere(nq)
 
@@ -1906,7 +1774,7 @@ func (s *Store) ListBookingsPage(query model.BookingQuery) (*model.BookingPage, 
 	}, nil
 }
 
-func (s *Store) GetBookingByID(id int64) (*model.Booking, error) {
+func (s *Engine) GetBookingByID(id int64) (*model.Booking, error) {
 	var b model.Booking
 	err := s.db.QueryRow(`
 		SELECT id, reference, customer_name, customer_phone, customer_email, COALESCE(package_id, ''), package_name, travel_date, guests, notes, status, created_at
@@ -1934,7 +1802,7 @@ func (s *Store) GetBookingByID(id int64) (*model.Booking, error) {
 	return &b, nil
 }
 
-func (s *Store) listBookingActivities(bookingID int64) ([]model.BookingActivity, error) {
+func (s *Engine) listBookingActivities(bookingID int64) ([]model.BookingActivity, error) {
 	rows, err := s.db.Query(`
 		SELECT id, booking_id, author, previous_status, new_status, note, created_at
 		FROM booking_activities
@@ -1956,7 +1824,7 @@ func (s *Store) listBookingActivities(bookingID int64) ([]model.BookingActivity,
 	return list, rows.Err()
 }
 
-func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
+func (s *Engine) UpdateBooking(id int64, status, note, author string) (*model.Booking, error) {
 	cleanStatus := strings.ToLower(strings.TrimSpace(status))
 	cleanNote := strings.TrimSpace(note)
 	cleanAuthor := strings.TrimSpace(author)
@@ -2005,7 +1873,7 @@ func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Boo
 		if _, err := tx.Exec(
 			`INSERT INTO booking_activities (booking_id, author, previous_status, new_status, note, created_at)
 			 VALUES (?, ?, ?, ?, ?, ?)`,
-			id, cleanAuthor, recPrev, recNew, cleanNote, nowISO(),
+			id, cleanAuthor, recPrev, recNew, cleanNote, store.NowISO(),
 		); err != nil {
 			return nil, err
 		}
@@ -2017,21 +1885,21 @@ func (s *Store) UpdateBooking(id int64, status, note, author string) (*model.Boo
 	return s.GetBookingByID(id)
 }
 
-func (s *Store) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {
+func (s *Engine) UpdateBookingStatus(id int64, status string) (*model.Booking, error) {
 	if !model.ValidBookingStatuses[strings.ToLower(strings.TrimSpace(status))] {
 		return nil, errors.New("Status must be pending, confirmed, completed, or cancelled.")
 	}
 	return s.UpdateBooking(id, status, "", "")
 }
 
-func (s *Store) DeleteBooking(id int64, deletedBy string) error {
+func (s *Engine) DeleteBooking(id int64, deletedBy string) error {
 	cleanBy := strings.TrimSpace(deletedBy)
 	if cleanBy == "" {
 		cleanBy = "admin"
 	}
 	res, err := s.db.Exec(
 		"UPDATE bookings SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at = ''",
-		nowISO(), cleanBy, id,
+		store.NowISO(), cleanBy, id,
 	)
 	if err != nil {
 		return err
@@ -2043,7 +1911,7 @@ func (s *Store) DeleteBooking(id int64, deletedBy string) error {
 	return nil
 }
 
-func (s *Store) GetDashboardStats() (*model.DashboardStats, error) {
+func (s *Engine) GetDashboardStats() (*model.DashboardStats, error) {
 	cutoff30d := time.Now().UTC().Add(-30 * 24 * time.Hour).Format(time.RFC3339)
 	var stats model.DashboardStats
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM bookings WHERE deleted_at = ''").Scan(&stats.TotalBookings); err != nil {

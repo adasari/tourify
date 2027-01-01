@@ -29,13 +29,6 @@ var (
 )
 
 type Store interface {
-	AuthenticateAdmin(username, password string) (*model.AdminUser, error)
-	ChangeAdminPassword(userID int64, currentPassword, newPassword string) error
-	CreateSession(userID int64) (string, error)
-	GetSessionUser(rawToken string) (*model.AdminUser, error)
-	DeleteSession(rawToken string) error
-	DeleteOtherSessions(userID int64, keepRawToken string) error
-
 	GetSettings() (*model.SiteSettings, error)
 	UpdateSettings(payload model.SettingsPayload) (*model.SiteSettings, error)
 
@@ -71,6 +64,7 @@ type Config struct {
 	RootDir       string
 	UploadsDir    string
 	Store         Store
+	Auth          auth.AdminAuth
 	Notifications *notifications.Dispatcher
 }
 
@@ -78,6 +72,7 @@ type Server struct {
 	rootDir           string
 	uploadsDir        string
 	store             Store
+	auth              auth.AdminAuth
 	notifications     *notifications.Dispatcher
 	loginLimiter      *auth.SlidingRateLimiter
 	bookingLimiter    *auth.SlidingRateLimiter
@@ -98,10 +93,19 @@ func New(cfg Config) (*Server, error) {
 	if dispatcher == nil {
 		dispatcher = notifications.NewDispatcher()
 	}
+	authSvc := cfg.Auth
+	if authSvc == nil {
+		if repo, ok := cfg.Store.(auth.Repository); ok {
+			authSvc = auth.NewService(repo)
+		} else {
+			authSvc = auth.NewService(nil)
+		}
+	}
 	s := &Server{
 		rootDir:           absRoot,
 		uploadsDir:        absUploads,
 		store:             cfg.Store,
+		auth:              authSvc,
 		notifications:     dispatcher,
 		loginLimiter:      auth.NewSlidingRateLimiter(10, 15*time.Minute),
 		bookingLimiter:    auth.NewSlidingRateLimiter(20, 15*time.Minute),
@@ -221,7 +225,7 @@ func (s *Server) requireAdmin(next adminHandler) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "Authentication required.")
 			return
 		}
-		user, err := s.store.GetSessionUser(rawToken)
+		user, err := s.auth.GetSessionUser(rawToken)
 		if err != nil {
 			if errors.Is(err, model.ErrStoreUnavailable) {
 				writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable.")
@@ -312,7 +316,7 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	user, err := s.store.AuthenticateAdmin(body.Username, body.Password)
+	user, err := s.auth.AuthenticateAdmin(body.Username, body.Password)
 	if err != nil {
 		if errors.Is(err, model.ErrStoreUnavailable) {
 			writeError(w, http.StatusServiceUnavailable, "Database is temporarily unavailable.")
@@ -327,7 +331,7 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.loginLimiter.Reset(ip)
-	token, err := s.store.CreateSession(user.ID)
+	token, err := s.auth.CreateSession(user.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Could not create session.")
 		return
@@ -342,7 +346,7 @@ func (s *Server) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if raw := auth.ReadSessionCookie(r); raw != "" {
-		_ = s.store.DeleteSession(raw)
+		_ = s.auth.DeleteSession(raw)
 	}
 	auth.ClearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -354,7 +358,7 @@ func (s *Server) handleAdminMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 		return
 	}
-	user, err := s.store.GetSessionUser(raw)
+	user, err := s.auth.GetSessionUser(raw)
 	if err != nil || user == nil {
 		auth.ClearSessionCookie(w, r)
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
@@ -879,11 +883,11 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, us
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.store.ChangeAdminPassword(user.ID, body.CurrentPassword, body.NewPassword); err != nil {
+	if err := s.auth.ChangeAdminPassword(user.ID, body.CurrentPassword, body.NewPassword); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	_ = s.store.DeleteOtherSessions(user.ID, rawToken)
+	_ = s.auth.DeleteOtherSessions(user.ID, rawToken)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

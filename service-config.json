@@ -4,10 +4,31 @@
     "port": "4173"
   },
   "storage": {
-    "driver": "local",
+    "driver": "turso",
     "dataDir": "data",
-    "databaseUrl": "",
-    "authTokenEncrypted": ""
+    "sqlite": {
+      "fileName": "boat-tourism.sqlite",
+      "journalMode": "WAL",
+      "busyTimeout": "5s",
+      "foreignKeys": true,
+      "maxOpenConns": 1
+    },
+    "turso": {
+      "databaseUrl": "",
+      "authTokenEncrypted": "",
+      "pingTimeout": "15s",
+      "maxOpenConns": 10,
+      "maxIdleConns": 5,
+      "connMaxIdleTime": "20s"
+    },
+    "firestore": {
+      "projectId": "",
+      "databaseId": "(default)",
+      "collectionPrefix": "",
+      "endpoint": "",
+      "credentialsEncrypted": "",
+      "timeout": "15s"
+    }
   },
   "cache": {
     "enabled": true,

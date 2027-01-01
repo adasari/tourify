@@ -11,26 +11,27 @@ A reusable, single-window service showcase and booking web platform powered by a
 
 ### Option 1 — Boat Tourism (default profile)
 
-Uses `site-config.json`, stores data in `./data/`, and listens on `127.0.0.1:4173`:
+By default (`service-config.json` has `"storage.driver": "turso"`), the server connects to **Turso / libSQL** using encrypted credentials (`TURSO_DATABASE_URL`, encrypted `TURSO_AUTH_TOKEN`, and `SECRET_ENCRYPTION_KEY`):
 
 ```sh
-# With explicit admin credentials (recommended)
+# Default: Turso / libSQL (e.g. from a local gitignored .env.turso)
+set -a && source .env.turso && set +a
 ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
 
-# Or quick dev start (auto-generates a one-time local admin password on first run)
-go run ./cmd/server
-# equivalent npm script:
-npm start
+# Quick local-only dev start using local SQLite (./data/boat-tourism.sqlite)
+STORE_DRIVER=sqlite ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
+# Or auto-generated one-time local admin password:
+STORE_DRIVER=sqlite go run ./cmd/server
 ```
 
 Open **http://127.0.0.1:4173** (public) and **http://127.0.0.1:4173/admin** (admin).
 
 ### Option 2 — Event Planning, Decorations & Function/Banquet Halls
 
-Uses `profiles/event-planning.json` with its own isolated database (`./data-events/`) on port `4174`:
+Uses `profiles/event-planning.json` with its own isolated local SQLite database (`./data-events/`) on port `4174`:
 
 ```sh
-DATA_DIR=data-events FALLBACK_FILE=profiles/event-planning.json PORT=4174 \
+STORE_DRIVER=sqlite DATA_DIR=data-events FALLBACK_FILE=profiles/event-planning.json PORT=4174 \
   ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
 ```
 
@@ -42,10 +43,10 @@ Because each instance takes its own `DATA_DIR`, `FALLBACK_FILE`, and `PORT`, you
 
 ```sh
 # Terminal 1 — Boat Tourism (http://127.0.0.1:4173)
-DATA_DIR=data-boat PORT=4173 ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
+STORE_DRIVER=sqlite DATA_DIR=data-boat PORT=4173 ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
 
 # Terminal 2 — Event Planning & Banquet Halls (http://127.0.0.1:4174)
-DATA_DIR=data-events FALLBACK_FILE=profiles/event-planning.json PORT=4174 \
+STORE_DRIVER=sqlite DATA_DIR=data-events FALLBACK_FILE=profiles/event-planning.json PORT=4174 \
   ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
 ```
 
@@ -239,10 +240,31 @@ Backend service settings live in `service-config.json` and can be overridden via
 {
   "server": { "host": "", "port": "4173" },
   "storage": {
-    "driver": "local",
+    "driver": "turso",
     "dataDir": "data",
-    "databaseUrl": "",
-    "authTokenEncrypted": ""
+    "sqlite": {
+      "fileName": "boat-tourism.sqlite",
+      "journalMode": "WAL",
+      "busyTimeout": "5s",
+      "foreignKeys": true,
+      "maxOpenConns": 1
+    },
+    "turso": {
+      "databaseUrl": "",
+      "authTokenEncrypted": "",
+      "pingTimeout": "15s",
+      "maxOpenConns": 10,
+      "maxIdleConns": 5,
+      "connMaxIdleTime": "20s"
+    },
+    "firestore": {
+      "projectId": "",
+      "databaseId": "(default)",
+      "collectionPrefix": "",
+      "endpoint": "",
+      "credentialsEncrypted": "",
+      "timeout": "15s"
+    }
   },
   "cache": { "enabled": true, "ttl": "10m", "maxEntries": 512 },
   "fallback": { "enabled": true, "file": "site-config.json" },
@@ -269,27 +291,37 @@ Backend service settings live in `service-config.json` and can be overridden via
 }
 ```
 
-- When `cache.enabled` is `true`, a separate `internal/cache` layer wraps the SQLite store (`CachedStore`) to cache read queries (`GET /api/site`, settings, photos, packages, testimonials, bookings, and dashboard stats) for the configured TTL (default **10 minutes**).
-- Every admin/booking write immediately invalidates affected cache keys so updates appear right away; authentication and session checks always bypass the cache.
+- When `cache.enabled` is `true`, a separate `internal/cache` layer wraps the active data store (`CachedStore`) to cache read queries (`GET /api/site`, settings, photos, packages, testimonials, bookings, and dashboard stats) for the configured TTL (default **10 minutes**).
+- Every admin/booking write immediately invalidates affected cache keys so updates appear right away. Admin authentication and session management live in `internal/auth.Service` and operate directly against the store's `AdminRepository`, bypassing the read cache.
 - Set `"enabled": false` in `service-config.json` or `CACHE_ENABLED=false` to disable caching completely without changing any store or handler code.
 - **Default JSON fallback (`fallback`)**: sits outside the cache layer so public site reads follow **Cache → Database → Default JSON** (`site-config.json` by default). When the cache is empty (or disabled) and the database fails, the server returns the default JSON data without caching the fallback — recovering automatically as soon as the database is healthy again.
 
-### Remote SQLite (Turso / libSQL) with encrypted auth tokens
+### Pluggable data stores (`internal/store`) — Turso (default), local SQLite & Google Firestore
 
-By default, the server uses a local SQLite file (`$DATA_DIR/boat-tourism.sqlite`). You can optionally point the server to a remote **Turso / libSQL** database (`libsql://...` or `https://...`) so bookings, packages, testimonials, settings, and admin accounts persist across deploys (even on Render's free plan).
+All persistence goes through the `store.Store` interface (`internal/store`), with independent driver subpackages configured via **functional options** and **per-driver property validation** routed by `internal/store/factory`:
+
+| Driver (`STORE_DRIVER` / `storage.driver`) | Package | Default? | Notes |
+| --- | --- | --- | --- |
+| `turso` *(aliases: `tursodb`, `libsql`, `remote`)* | `internal/store/turso` | **Yes (default)** | Remote Turso / libSQL over HTTPS; requires encrypted `enc:v1:...` auth token + `SECRET_ENCRYPTION_KEY` |
+| `sqlite` *(aliases: `local`, `sqlite3`, `file`)* | `internal/store/sqlite` | Optional | Local SQLite file (`$DATA_DIR/boat-tourism.sqlite`, WAL mode) |
+| `firestore` *(aliases: `google-firestore`, `firehose`, `google-firehose`)* | `internal/store/firestore` | Optional | Google Cloud Firestore REST v1 (supports encrypted Service Account JSON, encrypted bearer token, or local emulator) |
+
+Only the **selected** driver's properties are validated at startup (inactive drivers' settings are ignored).
+
+#### 1. Turso / libSQL (default) with encrypted auth tokens
 
 For security, **plaintext auth tokens are rejected** in both `service-config.json` and environment variables (`TURSO_AUTH_TOKEN` / `DATABASE_AUTH_TOKEN`), as well as `?authToken=...` query parameters. Tokens must be encrypted as `enc:v1:...` (AES-256-GCM + scrypt) and decrypted at startup using `SECRET_ENCRYPTION_KEY` (kept only in your secret environment).
 
 1. **Generate a 256-bit encryption key & encrypt your Turso token:**
    ```sh
-   # Generate a random SECRET_ENCRYPTION_KEY (store this only in Render Dashboard / local .env)
+   # Generate a random SECRET_ENCRYPTION_KEY (store this only in Render Dashboard / local .env.turso)
    export SECRET_ENCRYPTION_KEY="$(go run ./cmd/server secret keygen)"
 
    # Encrypt your Turso token via stdin (keeps raw token out of shell args)
    printf '%s' "<your-turso-auth-token>" | go run ./cmd/server secret encrypt
    # Outputs: enc:v1:...
    ```
-2. **Option A — Configure via environment variables (recommended for Render & local `.env`):**
+2. **Option A — Configure via environment variables (recommended for Render & local `.env.turso`):**
    ```sh
    TURSO_DATABASE_URL="libsql://<your-db>.turso.io" \
    TURSO_AUTH_TOKEN="enc:v1:..." \
@@ -298,8 +330,28 @@ For security, **plaintext auth tokens are rejected** in both `service-config.jso
    go run ./cmd/server
    ```
 3. **Option B — Configure URL + encrypted token in `service-config.json`:**
-   Set `"driver": "turso"`, `"databaseUrl": "libsql://<your-db>.turso.io"`, and `"authTokenEncrypted": "enc:v1:..."` inside `storage`, and supply only `SECRET_ENCRYPTION_KEY` as an environment variable at runtime. To temporarily force local SQLite without clearing `databaseUrl`, set `DB_DRIVER=local`.
-4. **Uploaded images note:** Turso stores all SQLite tables remotely, while binary files uploaded via `/admin` are still stored under `$DATA_DIR/uploads`.
+   Set `"driver": "turso"` and populate `storage.turso.databaseUrl` + `storage.turso.authTokenEncrypted` (`enc:v1:...`), and supply only `SECRET_ENCRYPTION_KEY` via environment variable at runtime.
+4. **Uploaded images note:** Turso/Firestore store all structured records remotely, while binary files uploaded via `/admin` are stored under `$DATA_DIR/uploads`.
+
+#### 2. Switching to local SQLite
+```sh
+STORE_DRIVER=sqlite ADMIN_USERNAME=admin ADMIN_PASSWORD="change-me-123" go run ./cmd/server
+```
+
+#### 3. Switching to Google Cloud Firestore
+Encrypt your Google Cloud Service Account JSON (or OAuth bearer token) with `go run ./cmd/server secret encrypt`, then run:
+```sh
+STORE_DRIVER=firestore \
+FIRESTORE_PROJECT_ID="<your-gcp-project>" \
+FIRESTORE_CREDENTIALS="enc:v1:..." \
+SECRET_ENCRYPTION_KEY="<your-generated-key>" \
+go run ./cmd/server
+```
+For local development against the Firestore emulator (no credentials required):
+```sh
+STORE_DRIVER=firestore FIRESTORE_PROJECT_ID="demo-tourify" \
+  FIRESTORE_EMULATOR_HOST="127.0.0.1:8080" go run ./cmd/server
+```
 
 ### Notifications (Email, WhatsApp & extensible `notifications.Channel` architecture)
 
@@ -406,6 +458,13 @@ No Go backend routes, SQLite migrations, or `/admin` code changes are required.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `SERVICE_CONFIG` | `./service-config.json` | Optional path to a JSON service configuration file |
+| `STORE_DRIVER` (`DB_DRIVER`) | `turso` | Active store backend: `turso` (default), `sqlite` (`local`), or `firestore` (`firehose`) |
+| `TURSO_DATABASE_URL` | *(unset)* | Turso / libSQL database URL (`libsql://...` or `https://...`) |
+| `TURSO_AUTH_TOKEN` | *(unset)* | Encrypted (`enc:v1:...`) Turso auth token |
+| `SECRET_ENCRYPTION_KEY` | *(unset)* | Master key used to decrypt `enc:v1:...` store credentials |
+| `FIRESTORE_PROJECT_ID` | *(unset)* | Google Cloud project ID when `STORE_DRIVER=firestore` |
+| `FIRESTORE_CREDENTIALS` | *(unset)* | Encrypted (`enc:v1:...`) GCP Service Account JSON or bearer token |
+| `FIRESTORE_EMULATOR_HOST` | *(unset)* | Optional local Firestore emulator host (`127.0.0.1:8080`) |
 | `CACHE_ENABLED` | `true` | Enable or disable the backend cache layer (`true`/`false`) |
 | `CACHE_TTL` | `10m` | Backend cache entry TTL (Go duration string, e.g. `10m`, `5m`, `30s`) |
 | `CACHE_MAX_ENTRIES` | `512` | Maximum cached entries kept in memory |
@@ -456,16 +515,22 @@ npm test
 boat-tourism/
 ├── cmd/server/main.go         Go server entrypoint & graceful shutdown
 ├── internal/
-│   ├── auth/                  bcrypt hashing, session cookies, CSRF & rate limiter
+│   ├── auth/                  Store-agnostic auth.Service (admin login, password & session lifecycle), bcrypt, CSRF & rate limiter
 │   ├── cache/                 TTL cache wrapper & default JSON fallback store
-│   ├── config/                Service config JSON loader & env var overrides
+│   ├── config/                Service config JSON loader, env overrides & per-driver factory validation
 │   ├── masking/               Server-side customer PII masking
 │   ├── model/                 Domain models, theme/features/sections & validation
 │   ├── notifications/         Common notifications.Channel interface & Dispatcher
 │   │   ├── email/             Email channel (Brevo, Resend, Gmail OAuth2)
 │   │   └── whatsapp/          WhatsApp channel (Meta Cloud API, Twilio)
+│   ├── secretbox/             AES-256-GCM + scrypt credential encryption (enc:v1:...)
 │   ├── server/                HTTP router, API handlers, upload validation, static whitelist
-│   └── store/                 SQLite (WAL) persistence & seeding
+│   └── store/                 Store & AdminRepository interfaces, functional options & shared helpers
+│       ├── factory/           Driver selection & active-only validation/instantiation
+│       ├── sqlengine/         Shared SQL schema, migrations, seeding & CRUD engine
+│       ├── sqlite/            Local SQLite store implementation + validation
+│       ├── turso/             Remote Turso / libSQL store implementation + validation (default)
+│       └── firestore/         Google Cloud Firestore REST v1 store implementation + validation
 ├── profiles/
 │   └── event-planning.json    Starter profile for Event Planning, Decor & Banquet Halls
 ├── index.html                 Public single-page website (Vue 3 Panel Registry shell)

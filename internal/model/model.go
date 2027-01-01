@@ -540,6 +540,24 @@ type AdminUser struct {
 	Username string `json:"username"`
 }
 
+// AdminUserRecord is the persistence representation of an admin user.
+// Password hashing, verification, and session lifecycle live in internal/auth.
+type AdminUserRecord struct {
+	ID           int64
+	Username     string
+	PasswordHash string
+	CreatedAt    string
+	UpdatedAt    string
+}
+
+// AdminSessionRecord is the persistence representation of a hashed admin session.
+type AdminSessionRecord struct {
+	TokenHash string
+	UserID    int64
+	CreatedAt string
+	ExpiresAt string
+}
+
 func PhoneDigits(phone string) string {
 	var b strings.Builder
 	for _, r := range phone {

@@ -16,12 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"boat-tourism/internal/auth"
 	"boat-tourism/internal/cache"
 	"boat-tourism/internal/model"
 	"boat-tourism/internal/notifications"
 	"boat-tourism/internal/notifications/email"
 	"boat-tourism/internal/notifications/whatsapp"
-	"boat-tourism/internal/store"
+	"boat-tourism/internal/store/sqlite"
 )
 
 // minimal 1x1 PNG bytes for upload testing
@@ -44,18 +45,20 @@ func newTestServer(t *testing.T) (*httptest.Server, *http.Client) {
 	if err != nil {
 		t.Fatalf("abs static root: %v", err)
 	}
-	st, err := store.Open(filepath.Join(dir, "test.db"), filepath.Join(staticRoot, "site-config.json"))
+	st, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "test.db")), sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
-	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("bootstrap admin: %v", err)
 	}
 
 	srv, err := New(Config{
 		Store:      st,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -425,12 +428,13 @@ func TestServerWithCacheLayerEnabledAndDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abs static root: %v", err)
 	}
-	base, err := store.Open(filepath.Join(dir, "cached.db"), filepath.Join(staticRoot, "site-config.json"))
+	base, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "cached.db")), sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = base.Close() })
-	if _, _, err := base.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(base)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
@@ -443,6 +447,7 @@ func TestServerWithCacheLayerEnabledAndDisabled(t *testing.T) {
 
 	srv, err := New(Config{
 		Store:      wrapped,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -511,11 +516,12 @@ func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
 		t.Fatalf("abs static root: %v", err)
 	}
 	seedPath := filepath.Join(staticRoot, "site-config.json")
-	base, err := store.Open(filepath.Join(dir, "fallback.db"), seedPath)
+	base, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "fallback.db")), sqlite.WithSeedConfigPath(seedPath))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	if _, _, err := base.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(base)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
@@ -527,6 +533,7 @@ func TestServerDefaultJSONFallbackWhenDBClosedAndCacheEmpty(t *testing.T) {
 
 	srv, err := New(Config{
 		Store:      repo,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -674,12 +681,13 @@ func TestServerNotificationsDispatcherEmailAndWhatsApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("abs static root: %v", err)
 	}
-	st, err := store.Open(filepath.Join(dir, "notify.db"), filepath.Join(staticRoot, "site-config.json"))
+	st, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "notify.db")), sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
@@ -920,17 +928,19 @@ func TestServerEventPlanningProfilePanelSectionsCapacityAndLogoUpload(t *testing
 		t.Fatalf("abs static root: %v", err)
 	}
 	profilePath := filepath.Join(staticRoot, "profiles", "event-planning.json")
-	st, err := store.Open(filepath.Join(dir, "events.db"), profilePath)
+	st, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "events.db")), sqlite.WithSeedConfigPath(profilePath))
 	if err != nil {
 		t.Fatalf("open event profile store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
 	srv, err := New(Config{
 		Store:      st,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -1067,17 +1077,19 @@ func TestServerPhotoCategoryUploadUpdateAndSiteExposure(t *testing.T) {
 		t.Fatalf("abs static root: %v", err)
 	}
 	profilePath := filepath.Join(staticRoot, "profiles", "event-planning.json")
-	st, err := store.Open(filepath.Join(dir, "photos.db"), profilePath)
+	st, err := sqlite.New(sqlite.WithDBPath(filepath.Join(dir, "photos.db")), sqlite.WithSeedConfigPath(profilePath))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, _, err := st.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("admin", "AdminSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
 	srv, err := New(Config{
 		Store:      st,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -1467,18 +1479,20 @@ func TestServerSoftDeleteBookingAndPackagePreservesDBRows(t *testing.T) {
 		t.Fatalf("abs static root: %v", err)
 	}
 	dbPath := filepath.Join(dir, "softdelete.db")
-	st, err := store.Open(dbPath, filepath.Join(staticRoot, "site-config.json"))
+	st, err := sqlite.New(sqlite.WithDBPath(dbPath), sqlite.WithSeedConfigPath(filepath.Join(staticRoot, "site-config.json")))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if _, _, err := st.EnsureAdminUser("owner", "OwnerSecret123!", false); err != nil {
+	authSvc := auth.NewService(st)
+	if _, _, err := authSvc.EnsureAdminUser("owner", "OwnerSecret123!", false); err != nil {
 		t.Fatalf("ensure admin: %v", err)
 	}
 
 	wrapped := cache.WrapStore(st, cache.Config{Enabled: true, TTL: 10 * time.Minute})
 	srv, err := New(Config{
 		Store:      wrapped,
+		Auth:       authSvc,
 		RootDir:    staticRoot,
 		UploadsDir: filepath.Join(dir, "uploads"),
 	})
@@ -1618,7 +1632,3 @@ func TestServerSoftDeleteBookingAndPackagePreservesDBRows(t *testing.T) {
 		t.Fatalf("unexpected package row in SQLite: name=%q active=%d deleted_at=%q deleted_by=%q", pName, pActive, pDelAt, pDelBy)
 	}
 }
-
-
-
-
